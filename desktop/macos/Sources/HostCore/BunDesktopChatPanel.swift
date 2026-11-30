@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 @MainActor
@@ -70,13 +71,18 @@ struct BunDesktopChatPanel: View {
             if !enrollment.has_members {
                 Text("填写你的名字，创建第一位成员。")
                     .foregroundStyle(CompanionPalette.secondary)
-                TextField("你的名字", text: $name)
-                    .accessibilityIdentifier("desktop-chat-enrollment-name")
                 let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                let canSubmit = !trimmed.isEmpty && trimmed.utf16.count <= 100
+                TextField("你的名字", text: $name)
+                    .onSubmit {
+                        guard canSubmit else { return }
+                        Task { await chat.approve(newName: trimmed) }
+                    }
+                    .accessibilityIdentifier("desktop-chat-enrollment-name")
                 Button("创建成员并连接") { Task { await chat.approve(newName: trimmed) } }
                     .buttonStyle(.borderedProminent)
                     .tint(CompanionPalette.accent)
-                    .disabled(trimmed.isEmpty || trimmed.utf16.count > 100)
+                    .disabled(!canSubmit)
                     .accessibilityIdentifier("desktop-chat-enrollment-submit")
             } else if enrollment.local_members.isEmpty {
                 Button("刷新成员") { chat.refreshEnrollment() }
@@ -101,6 +107,8 @@ private struct DesktopV2ConversationView: View {
     @ObservedObject var chat: DesktopV2Chat
     let conversation: V2.Conversation
     @State private var loadingEarlier = false
+    @State private var browsingHistory = false
+    @State private var jumpToBottomTrigger = 0
 
     private var id: String { conversation.id }
     private var messages: [V2.Message] { chat.history[id] ?? [] }
@@ -114,9 +122,22 @@ private struct DesktopV2ConversationView: View {
             transcript
             Divider()
             if let issue = chat.issues[id] {
-                Text(issue).font(.caption)
-                    .foregroundStyle(CompanionPalette.accent)
-                    .padding([.horizontal, .top], 10)
+                HStack(spacing: 8) {
+                    Text(issue).font(.caption)
+                        .foregroundStyle(CompanionPalette.accent)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button {
+                        chat.clearIssue(id)
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(CompanionPalette.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("关闭提示")
+                    .help("关闭提示")
+                }
+                .padding([.horizontal, .top], 10)
             }
             composer
         }
@@ -124,58 +145,103 @@ private struct DesktopV2ConversationView: View {
 
     private var transcript: some View {
         ScrollViewReader { scroll in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    if chat.earlier[id] == true {
-                        Button("加载更早的对话") {
-                            let anchor = messages.first?.id
-                            Task {
-                                loadingEarlier = true
-                                await chat.loadEarlier(id)
-                                if let anchor { scroll.scrollTo(anchor, anchor: .top) }
-                                loadingEarlier = false
+            ZStack(alignment: .bottomTrailing) {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        if chat.earlier[id] == true {
+                            Button {
+                                browsingHistory = true
+                                let anchor = messages.first?.id
+                                Task {
+                                    loadingEarlier = true
+                                    await chat.loadEarlier(id)
+                                    if let anchor { scroll.scrollTo(anchor, anchor: .top) }
+                                    loadingEarlier = false
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    if loadingEarlier { ProgressView().controlSize(.small) }
+                                    Text(loadingEarlier ? "正在加载…" : "加载更早的对话")
+                                }
+                            }
+                            .disabled(loadingEarlier)
+                            .frame(maxWidth: .infinity)
+                        }
+                        if chat.history[id] == nil {
+                            ProgressView("正在读取聊天记录…").frame(maxWidth: .infinity, minHeight: 120)
+                        } else if messages.isEmpty, queued.isEmpty, active == nil {
+                            VStack(spacing: 8) {
+                                Text(conversation.kind == .group ? "我们仨的聊天，从这里开始" : "有些话，想单独和团子说")
+                                    .font(.headline).foregroundStyle(CompanionPalette.ink)
+                                Text(conversation.kind == .group ? "你、TA 和团子，都在这里。" : "说说今天的小事，也可以只是打个招呼。")
+                                    .font(.callout).foregroundStyle(CompanionPalette.secondary)
+                            }
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity, minHeight: 120)
+                        }
+                        ForEach(messages) { message in
+                            DesktopV2Bubble(author: chat.authorName(message.author), text: message.text,
+                                            mine: chat.isMine(message), note: message.status == "stopped" ? "已停止" : nil)
+                                .contextMenu {
+                                    Button("复制内容") {
+                                        NSPasteboard.general.clearContents()
+                                        NSPasteboard.general.setString(message.text, forType: .string)
+                                    }
+                                    if message.author.kind == .member, active == nil, chat.mayControl(conversation) {
+                                        Button("请团子重答") { Task { await chat.reply(message) } }
+                                            .disabled(chat.replying.contains(id))
+                                    }
+                                }
+                                .id(message.id)
+                        }
+                        ForEach(queued) { entry in
+                            if !messages.contains(where: { chat.isMine($0) && $0.clientMessageId == entry.id }) {
+                                DesktopV2Bubble(author: chat.identity?.member.displayName ?? "我", text: entry.text, mine: true,
+                                                note: entry.receiptID == nil ? "正在发送…" : "已收到转交请求，等待送达")
                             }
                         }
-                        .disabled(loadingEarlier)
-                        .frame(maxWidth: .infinity)
-                    }
-                    if chat.history[id] == nil {
-                        ProgressView("正在读取聊天记录…").frame(maxWidth: .infinity, minHeight: 120)
-                    } else if messages.isEmpty, queued.isEmpty, active == nil {
-                        VStack(spacing: 8) {
-                            Text(conversation.kind == .group ? "我们仨的聊天，从这里开始" : "有些话，想单独和团子说")
-                                .font(.headline).foregroundStyle(CompanionPalette.ink)
-                            Text(conversation.kind == .group ? "你、TA 和团子，都在这里。" : "说说今天的小事，也可以只是打个招呼。")
-                                .font(.callout).foregroundStyle(CompanionPalette.secondary)
+                        if let active, !messages.contains(where: {
+                            $0.author.kind == .cat && $0.turnId == active.turn.id
+                        }) {
+                            DesktopV2Bubble(author: "团子", text: active.stream.text, mine: false,
+                                            note: active.reconnecting ? "正在恢复回复…" : (active.stream.text.isEmpty ? "团子正在想…" : nil))
                         }
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: .infinity, minHeight: 120)
+                        Color.clear.frame(height: 1).id("desktop-chat-bottom")
                     }
-                    ForEach(messages) { message in
-                        DesktopV2Bubble(author: chat.authorName(message.author), text: message.text,
-                                        mine: chat.isMine(message), note: message.status == "stopped" ? "已停止" : nil)
-                            .id(message.id)
-                    }
-                    ForEach(queued) { entry in
-                        if !messages.contains(where: { chat.isMine($0) && $0.clientMessageId == entry.id }) {
-                            DesktopV2Bubble(author: chat.identity?.member.displayName ?? "我", text: entry.text, mine: true,
-                                            note: entry.receiptID == nil ? "等待发送" : "已收到转交请求，等待送达")
-                        }
-                    }
-                    if let active, !messages.contains(where: {
-                        $0.author.kind == .cat && $0.turnId == active.turn.id
-                    }) {
-                        DesktopV2Bubble(author: "团子", text: active.stream.text, mine: false,
-                                        note: active.reconnecting ? "正在恢复回复…" : (active.stream.text.isEmpty ? "团子正在想…" : nil))
-                    }
-                    Color.clear.frame(height: 1).id("desktop-chat-bottom")
+                    .padding(16)
                 }
-                .padding(16)
+                .defaultScrollAnchor(.bottom)
+                .onChange(of: messages.last?.id) { _, _ in
+                    if !browsingHistory { scroll.scrollTo("desktop-chat-bottom", anchor: .bottom) }
+                }
+                .onChange(of: queued.last?.id) { _, _ in
+                    browsingHistory = false
+                    scroll.scrollTo("desktop-chat-bottom", anchor: .bottom)
+                }
+                .onChange(of: active?.stream.text) { _, _ in
+                    if !browsingHistory { scroll.scrollTo("desktop-chat-bottom", anchor: .bottom) }
+                }
+                .onChange(of: jumpToBottomTrigger) { _, _ in
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        scroll.scrollTo("desktop-chat-bottom", anchor: .bottom)
+                    }
+                }
+
+                if browsingHistory {
+                    Button {
+                        browsingHistory = false
+                        jumpToBottomTrigger += 1
+                    } label: {
+                        Label("回到最新", systemImage: "arrow.down")
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(.regularMaterial, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(12)
+                }
             }
-            .defaultScrollAnchor(.bottom)
-            .onChange(of: messages.last?.id) { _, _ in scroll.scrollTo("desktop-chat-bottom", anchor: .bottom) }
-            .onChange(of: queued.last?.id) { _, _ in scroll.scrollTo("desktop-chat-bottom", anchor: .bottom) }
-            .onChange(of: active?.stream.text) { _, _ in scroll.scrollTo("desktop-chat-bottom", anchor: .bottom) }
         }
     }
 
@@ -202,7 +268,7 @@ private struct DesktopV2ConversationView: View {
                 .accessibilityElement(children: .combine)
             }
             HStack(alignment: .bottom, spacing: 10) {
-                TextField(conversation.kind == .group ? "和大家说点什么…" : "和团子说点什么…", text: draft, axis: .vertical)
+                TextField(conversation.kind == .group ? "和大家说点什么…（⌘↩ 发送）" : "和团子说点什么…（⌘↩ 发送）", text: draft, axis: .vertical)
                     .textFieldStyle(.plain)
                     .lineLimit(1...5)
                     .padding(.horizontal, 12)
@@ -214,7 +280,10 @@ private struct DesktopV2ConversationView: View {
                         .disabled(active.stopping)
                         .accessibilityIdentifier("desktop-chat-stop")
                 }
-                composerButton(conversation.kind == .group ? "发送到我们仨" : "发送给团子", symbol: "arrow.up") { chat.send(id) }
+                composerButton(conversation.kind == .group ? "发送到我们仨（⌘↩）" : "发送给团子（⌘↩）", symbol: "arrow.up") {
+                    browsingHistory = false
+                    chat.send(id)
+                }
                     .disabled(text.isEmpty || text.utf16.count > 4000)
                     .keyboardShortcut(.return, modifiers: .command)
                     .accessibilityIdentifier("desktop-chat-send")

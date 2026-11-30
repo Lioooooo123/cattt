@@ -42,6 +42,8 @@ struct NamingStep: View {
             .padding(.horizontal, Metrics.gutterOnboarding)
             .padding(.bottom, keyboardHeight > 0 ? keyboardHeight + 12 : 44)
         }
+        .contentShape(Rectangle())
+        .onTapGesture { focused = false }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
             let duration = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0.25
@@ -96,6 +98,10 @@ struct NamingStep: View {
                     .foregroundStyle(Palette.ink)
                     .focused($focused)
                     .submitLabel(.done)
+                    .onSubmit {
+                        focused = false
+                        if store.isNameValid { store.onboardingNext() }
+                    }
                     // 输入即清错。长度校验在「下一步」时做，不打断输入。
                     .onChange(of: store.nameDraft) { store.nameError = nil }
 
@@ -127,6 +133,7 @@ struct NamingStep: View {
 
                         .contentShape(Rectangle())
                         .onTapGesture {
+                            focused = false
                             store.nameDraft = name
                             store.nameError = nil
                         }

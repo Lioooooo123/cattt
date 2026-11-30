@@ -7,6 +7,7 @@ struct V2ResourceEdit: Identifiable {
     var catAllowed: Bool?
     var replacing: UUID?
     var currentText: String?
+    var onSaved: (() -> Void)? = nil
     let makeAction: (String, Bool) -> V2ResourceAction
 }
 
@@ -14,6 +15,7 @@ struct V2ResourceEditor: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var resources: V2ResourceStore
     let edit: V2ResourceEdit
+    @FocusState private var focused: Bool
     @State private var text: String
     @State private var catAllowed: Bool
     @State private var failed = false
@@ -29,20 +31,36 @@ struct V2ResourceEditor: View {
     private var limit: Int { isDiary ? 20_000 : 2_000 }
     private var normalized: String { isDiary ? text : text.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var length: Int { normalized.utf16.count }
+    private var placeholder: String {
+        if isDiary { return "现在在想什么…" }
+        if edit.title.contains("回避") { return "写下不想再被提起的话题…" }
+        return "写下更准确的内容…"
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    TextEditor(text: $text)
-                        .font(Typo.sans(15))
-                        .foregroundStyle(Palette.ink)
-                        .scrollContentBackground(.hidden)
-                        .frame(height: 160)
-                        .padding(8)
-                        .background(Palette.card, in: RoundedRectangle(cornerRadius: Metrics.radiusCard))
-                        .accessibilityLabel(isDiary ? "日记正文" : edit.title)
-                        .accessibilityIdentifier("v2ResourceDraft")
+                    ZStack(alignment: .topLeading) {
+                        if text.isEmpty {
+                            Text(placeholder)
+                                .font(Typo.sans(15))
+                                .foregroundStyle(Palette.ink4)
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 16)
+                                .allowsHitTesting(false)
+                        }
+                        TextEditor(text: $text)
+                            .font(Typo.sans(15))
+                            .foregroundStyle(Palette.ink)
+                            .scrollContentBackground(.hidden)
+                            .focused($focused)
+                            .frame(height: 160)
+                            .padding(8)
+                            .accessibilityLabel(isDiary ? "日记正文" : edit.title)
+                            .accessibilityIdentifier("v2ResourceDraft")
+                    }
+                    .background(Palette.card, in: RoundedRectangle(cornerRadius: Metrics.radiusCard))
                     if edit.catAllowed != nil {
                         Toggle("允许团子阅读", isOn: $catAllowed).tint(Palette.accent)
                         Text("你和伴侣都可以阅读这条日记。").font(Typo.sans(13)).foregroundStyle(Palette.ink2)
@@ -51,12 +69,13 @@ struct V2ResourceEditor: View {
                         SectionTitle(text: "电脑上的当前版本")
                         Text(current).font(Typo.sans(14)).textSelection(.enabled)
                     }
-                    if length > limit { Text("内容过长，请缩短后再保存。").font(Typo.sans(13)) }
+                    if length > limit { Text("内容过长，请缩短后再保存。").font(Typo.sans(13)).foregroundStyle(Palette.accent) }
                     if failed, let error = resources.storageError ?? resources.inputError {
-                        Text(error).font(Typo.sans(13)).foregroundStyle(Palette.ink2)
+                        Text(error).font(Typo.sans(13)).foregroundStyle(Palette.accent)
                     }
                 }.padding(20)
             }
+            .scrollDismissesKeyboard(.interactively)
             .background { PageBackground().ignoresSafeArea() }
             .navigationTitle(edit.title)
             .navigationBarTitleDisplayMode(.inline)
@@ -64,12 +83,17 @@ struct V2ResourceEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
-                        if resources.submit(edit.makeAction(normalized, catAllowed), replacing: edit.replacing) { dismiss() }
-                        else { failed = true }
+                        if resources.submit(edit.makeAction(normalized, catAllowed), replacing: edit.replacing) {
+                            edit.onSaved?()
+                            dismiss()
+                        } else {
+                            failed = true
+                        }
                     }
                     .disabled(resources.busy || normalized.trimmed.isEmpty || length > limit)
                 }
             }
+            .onAppear { focused = true }
         }
         .tint(Palette.ink)
         .preferredColorScheme(.light)

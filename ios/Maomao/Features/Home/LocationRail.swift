@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// 左侧地点轨 —— 坐标轴形式：一条竖线把六个地点串起来。
 ///
@@ -69,9 +70,15 @@ struct LocationRail: View {
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .contextMenu {
             if let bridge = store.v2World, bridge.canSubmit {
-                Button("请团子来这里") { bridge.request(destination: YardIntent.places[index], activity: nil) }
+                Button("请团子来这里") {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    bridge.request(destination: YardIntent.places[index], activity: nil)
+                }
                 if bridge.companionSeat == YardIntent.places[index] {
-                    Button("陪我坐一会儿") { bridge.request(destination: YardIntent.places[index], activity: "sit") }
+                    Button("陪我坐一会儿") {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        bridge.request(destination: YardIntent.places[index], activity: "sit")
+                    }
                 }
             }
         }

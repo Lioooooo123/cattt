@@ -99,14 +99,20 @@ struct HouseholdSettingsView: View {
     private var actionsDisabled: Bool { model.busy || model.loadError != nil }
     private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
 
+    private var canSubmitName: Bool { !trimmedName.isEmpty && trimmedName.utf16.count <= 100 }
+
     private func nameForm(_ label: String, operation: @escaping (String) async throws -> Void) -> some View {
-        HStack {
-            TextField("成员昵称", text: $name).textFieldStyle(.roundedBorder)
-            Button(label) {
-                let requestedName = trimmedName
-                run { try await operation(requestedName); name = "" }
-            }
-            .disabled(trimmedName.isEmpty || trimmedName.utf16.count > 100)
+        let submit = {
+            guard !actionsDisabled, canSubmitName else { return }
+            let requestedName = trimmedName
+            run { try await operation(requestedName); name = "" }
+        }
+        return HStack {
+            TextField("成员昵称", text: $name)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit(submit)
+            Button(label, action: submit)
+                .disabled(!canSubmitName)
         }
         .disabled(actionsDisabled)
     }
@@ -132,7 +138,8 @@ private struct PhoneShare: Identifiable {
 private struct PhoneShareView: View {
     let payload: PhoneShare
     @Environment(\.dismiss) private var dismiss
-    @State private var copied = false
+    @State private var copiedItem: String?
+    @State private var clearCopiedTask: Task<Void, Never>?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -175,13 +182,30 @@ private struct PhoneShareView: View {
                 .foregroundStyle(.secondary)
         }
         LabeledContent("一次性短码") {
-            Text(payload.code).font(.system(.title3, design: .monospaced))
-                .textSelection(.enabled)
+            HStack(spacing: 10) {
+                Text(payload.code).font(.system(.title3, design: .monospaced))
+                    .textSelection(.enabled)
+                Button(copiedItem == "code" ? "已复制" : "复制短码") {
+                    copyText(payload.code)
+                    markCopied("code")
+                }
+                .controlSize(.small)
+            }
         }
         LabeledContent("有效期", value: displayTime(payload.expiresAt))
-        Button(copied ? "已复制链接" : "复制链接") {
+        Button(copiedItem == "link" ? "已复制链接" : "复制链接") {
             copyText(payload.link.absoluteString)
-            copied = true
+            markCopied("link")
+        }
+    }
+
+    private func markCopied(_ key: String) {
+        copiedItem = key
+        clearCopiedTask?.cancel()
+        clearCopiedTask = Task {
+            try? await Task.sleep(for: .seconds(2.5))
+            guard !Task.isCancelled else { return }
+            copiedItem = nil
         }
     }
 

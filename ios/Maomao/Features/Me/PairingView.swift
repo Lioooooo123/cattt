@@ -1,8 +1,11 @@
 import SwiftUI
 
 struct PairingView: View {
+    private enum Field: Hashable { case address, code, displayName }
+
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
+    @FocusState private var focusedField: Field?
     @State private var address = ""
     @State private var code = ""
     @State private var manualInvitation: PairInvitation?
@@ -44,14 +47,34 @@ struct PairingView: View {
                         VStack(alignment: .leading, spacing: 12) {
                             TextField("电脑地址，如 192.168.1.8:18789", text: $address)
                                 .textContentType(.URL).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                                .submitLabel(.next)
+                                .focused($focusedField, equals: .address)
+                                .onSubmit {
+                                    if let link = PairInvitation.parseLink(from: address) {
+                                        openDetectedLink(link)
+                                    } else {
+                                        focusedField = .code
+                                    }
+                                }
+                                .onChange(of: address) {
+                                    if let link = PairInvitation.parseLink(from: address) {
+                                        openDetectedLink(link)
+                                    } else if error != nil {
+                                        error = nil
+                                    }
+                                }
                                 .accessibilityIdentifier("pairingAddress")
                             Divider()
                             TextField("八位配对码", text: $code)
                                 .textInputAutocapitalization(.characters).autocorrectionDisabled()
+                                .submitLabel(.go)
+                                .focused($focusedField, equals: .code)
+                                .onSubmit { probe() }
+                                .onChange(of: code) { if error != nil { error = nil } }
                                 .accessibilityIdentifier("pairingCode")
                         }.padding(16).background(Palette.card, in: RoundedRectangle(cornerRadius: Metrics.radiusControl))
                         PrimaryButton(enabled: !probing) { probe() } label: { Text(probing ? "正在读取电脑指纹…" : "查看电脑指纹") }
-                        Text("收到家庭邀请后，可以复制链接并在这里粘贴。").font(Typo.sans(14)).foregroundStyle(Palette.ink2)
+                        Text("收到配对或家庭邀请链接后，也可以直接粘贴。").font(Typo.sans(14)).foregroundStyle(Palette.ink2)
                         PasteButton(payloadType: String.self) { values in
                             manualInvitation = nil
                             error = nil
@@ -66,10 +89,11 @@ struct PairingView: View {
                         .accessibilityLabel("粘贴配对或邀请链接")
                     }
                     if let message = error ?? store.pairingError {
-                        Text(message).font(Typo.sans(14)).foregroundStyle(Palette.ink2).accessibilityIdentifier("pairingError")
+                        Text(message).font(Typo.sans(14)).foregroundStyle(Palette.accent).accessibilityIdentifier("pairingError")
                     }
                 }.padding(24)
             }
+            .scrollDismissesKeyboard(.interactively)
             .background(Palette.bg)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(store.pairingBusy) } }
             .interactiveDismissDisabled(store.pairingBusy)
@@ -95,6 +119,8 @@ struct PairingView: View {
             if !redeemed {
                 TextField("家人看到的名称", text: $displayName)
                     .textContentType(.nickname)
+                    .submitLabel(.done)
+                    .focused($focusedField, equals: .displayName)
                     .padding(16).background(Palette.card, in: RoundedRectangle(cornerRadius: Metrics.radiusControl))
                     .disabled(store.pairingBusy)
                     .accessibilityIdentifier("familyInviteDisplayName")
@@ -117,9 +143,42 @@ struct PairingView: View {
         }
     }
 
+    private func openDetectedLink(_ url: URL) {
+        focusedField = nil
+        address = ""
+        code = ""
+        manualInvitation = nil
+        error = nil
+        store.openPairing(url)
+    }
+
     private func probe() {
-        guard let target = PairInvitation.address(address), let normalized = PairInvitation.normalizedCode(code) else {
-            error = PairingError.invalidAddress.localizedDescription; return
+        focusedField = nil
+        if let link = PairInvitation.parseLink(from: address) {
+            openDetectedLink(link)
+            return
+        }
+        let trimmedAddress = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedAddress.isEmpty else {
+            error = "请填写电脑地址，例如 192.168.1.8:18789"
+            focusedField = .address
+            return
+        }
+        guard let target = PairInvitation.address(trimmedAddress) else {
+            error = "电脑地址格式不对，请填写局域网 IP 或主机名（如 192.168.1.8:18789）"
+            focusedField = .address
+            return
+        }
+        let trimmedCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedCode.isEmpty else {
+            error = "请填写电脑上显示的八位配对码"
+            focusedField = .code
+            return
+        }
+        guard let normalized = PairInvitation.normalizedCode(trimmedCode) else {
+            error = "配对码应为八位字母或数字（可带连字符）"
+            focusedField = .code
+            return
         }
         error = nil; store.pairingError = nil; probing = true
         Task { @MainActor in

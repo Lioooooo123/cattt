@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct V2ChatEntryView: View {
     @ObservedObject var chat: V2ChatStore
@@ -120,10 +121,19 @@ struct V2ChatEntryView: View {
 
 private struct V2ConversationView: View {
     @ObservedObject var chat: V2ChatStore
+    @EnvironmentObject private var store: AppStore
     let conversation: V2.Conversation
+    @FocusState private var composerFocused: Bool
     @State private var ticketSelection: V2TicketEditor.Selection?
     @State private var relayError: String?
     @State private var relayConfirmation: RelayConfirmation?
+    @State private var loadingEarlier = false
+    @State private var browsingHistory = false
+    @State private var nearBottom = true
+    @State private var draggingMessages = false
+    @State private var jumpToBottomTrigger = 0
+    @State private var sendTicks = 0
+    @State private var dismissedError: String?
     private var draft: Binding<String> {
         Binding(get: { chat.drafts[conversation.id, default: ""] },
                 set: { chat.drafts[conversation.id] = $0 })
@@ -137,109 +147,251 @@ private struct V2ConversationView: View {
     private var notificationMessage: String? {
         chat.messages[conversation.id]?.first(where: { $0.id == chat.notificationMessageID })?.id
     }
+    private var visibleBannerError: String? {
+        guard let message = relayError ?? chat.error else { return nil }
+        return message == dismissedError ? nil : message
+    }
+    private var streamingActive: V2ChatStore.ActiveTurn? {
+        guard let active = chat.activeTurns[conversation.id], active.stream.terminal == nil else { return nil }
+        return active
+    }
     var body: some View {
         ZStack {
             PageBackground().ignoresSafeArea()
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 16) {
-                        if chat.hasEarlier[conversation.id] == true {
-                            Button("看看更早的聊天") { Task {
-                                let anchor = chat.messages[conversation.id]?.first?.id
-                                await chat.earlier(conversation.id)
-                                if let anchor { proxy.scrollTo(anchor, anchor: .top) }
-                            } }.font(Typo.sans(14)).frame(maxWidth: .infinity).padding(8)
-                        }
-                        if (chat.messages[conversation.id] ?? []).isEmpty && outboxRows.isEmpty {
-                            Text("这里还安安静静的。想说什么都可以。")
-                                .font(Typo.sans(15)).foregroundStyle(Palette.ink2)
-                                .frame(maxWidth: .infinity).padding(.vertical, 40)
-                        }
-                        ForEach(chat.messages[conversation.id] ?? []) { message in
-                            VStack(alignment: .leading, spacing: 6) {
-                                bubble(message.text, sender: chat.sender(message.author), mine: message.author.memberId == chat.connection.identity.member.id)
-                                    .contextMenu {
-                                        if chat.canReply(message) {
-                                            Button("请团子重答") { Task { await chat.reply(to: message) } }
+            GeometryReader { container in
+                ScrollViewReader { proxy in
+                    ZStack(alignment: .bottomTrailing) {
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 16) {
+                                if chat.hasEarlier[conversation.id] == true {
+                                    Button {
+                                        guard !loadingEarlier else { return }
+                                        browsingHistory = true
+                                        loadingEarlier = true
+                                        let anchor = chat.messages[conversation.id]?.first?.id
+                                        Task {
+                                            defer { loadingEarlier = false }
+                                            await chat.earlier(conversation.id)
+                                            if let anchor { proxy.scrollTo(anchor, anchor: .top) }
                                         }
-                                        if let source = source(for: message) {
-                                            Button("原话的使用") { usageMessage = message }
-                                            ticketActions(for: message, source: source)
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            if loadingEarlier { ProgressView().tint(Palette.ink2) }
+                                            Text(loadingEarlier ? "正在加载…" : "看看更早的聊天")
+                                        }
+                                        .font(Typo.sans(14))
+                                        .foregroundStyle(Palette.ink2)
+                                        .frame(maxWidth: .infinity, minHeight: Metrics.minTap)
+                                    }
+                                    .disabled(loadingEarlier)
+                                }
+                                if (chat.messages[conversation.id] ?? []).isEmpty && outboxRows.isEmpty {
+                                    Text("这里还安安静静的。想说什么都可以。")
+                                        .font(Typo.sans(15)).foregroundStyle(Palette.ink2)
+                                        .frame(maxWidth: .infinity).padding(.vertical, 40)
+                                }
+                                ForEach(chat.messages[conversation.id] ?? []) { message in
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        bubble(message.text, sender: chat.sender(message.author), mine: message.author.memberId == chat.connection.identity.member.id)
+                                            .contextMenu {
+                                                Button("复制") {
+                                                    UIPasteboard.general.string = message.text
+                                                    store.announce("已复制")
+                                                }
+                                                if chat.canReply(message) {
+                                                    Button("请团子重答") { Task { await chat.reply(to: message) } }
+                                                }
+                                                if let source = source(for: message) {
+                                                    Button("原话的使用") { usageMessage = message }
+                                                    ticketActions(for: message, source: source)
+                                                }
+                                            }
+                                        if let proof = source(for: message),
+                                           message.canOfferRelay(memberID: chat.connection.identity.member.id,
+                                                                 conversationID: conversation.id, kind: conversation.kind) {
+                                            relayControls(message: message, source: proof, work: chat.work)
+                                        }
+                                        if message.status == "stopped" {
+                                            Text("已停止").font(Typo.sans(12)).foregroundStyle(Palette.ink2)
+                                        }
+                                        if message.author.kind == .cat,
+                                           let trigger = chat.latestMember(conversation.id), message.replyToMessageId == trigger.id,
+                                           message.id == chat.messages[conversation.id]?.last(where: { $0.replyToMessageId == trigger.id })?.id,
+                                           chat.canReply(trigger) {
+                                            Button("重答") { Task { await chat.reply(to: trigger) } }.font(Typo.sans(13))
+                                        }
+                                    }.id(message.id)
+                                }
+                                ForEach(outboxRows, id: \.displayID) { entry in
+                                    VStack(alignment: .trailing, spacing: 6) {
+                                        bubble(entry.text, sender: "我", mine: true)
+                                            .contextMenu {
+                                                Button("复制") {
+                                                    UIPasteboard.general.string = entry.text
+                                                    store.announce("已复制")
+                                                }
+                                            }
+                                        deliveryStatus(entry)
+                                    }.frame(maxWidth: .infinity, alignment: .trailing).id(entry.displayID)
+                                }
+                                if let active = chat.activeTurns[conversation.id] {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        if !chat.hasPersistedReply(active, conversation: conversation.id) {
+                                            bubble(active.stream.text.isEmpty ? (active.stream.terminal == nil ? "团子正在想…" : "这次还没有留下回复") : active.stream.text, sender: "团子", mine: false)
+                                        }
+                                        if active.stream.terminal == nil {
+                                            HStack(spacing: 12) {
+                                                Text(active.reconnecting ? "正在重新连接…" : "团子正在回复…").foregroundStyle(Palette.ink2)
+                                                Button(active.stopping ? "正在停止…" : "停止") { Task { await chat.stop(conversation.id) } }
+                                                    .disabled(active.stopping)
+                                            }.font(Typo.sans(13))
+                                        } else if active.stream.terminal == "error" {
+                                            Text("这次回复没能完成").font(Typo.sans(13)).foregroundStyle(Palette.ink2)
+                                            retryButton(active)
+                                        } else if active.phase == .stopped {
+                                            Text("已停止").font(Typo.sans(12)).foregroundStyle(Palette.ink2)
+                                            retryButton(active)
                                         }
                                     }
-                                if let proof = source(for: message),
-                                   message.canOfferRelay(memberID: chat.connection.identity.member.id,
-                                                         conversationID: conversation.id, kind: conversation.kind) {
-                                    relayControls(message: message, source: proof, work: chat.work)
                                 }
-                                if message.status == "stopped" {
-                                    Text("已停止").font(Typo.sans(12)).foregroundStyle(Palette.ink2)
+                                if let failure = chat.replyErrors[conversation.id] {
+                                    Text(failure).font(Typo.sans(13)).foregroundStyle(Palette.ink2)
+                                    if let trigger = chat.failedReplyTarget(conversation.id), chat.canReply(trigger) {
+                                        Button("重答") { Task { await chat.reply(to: trigger) } }.font(Typo.sans(13))
+                                    }
                                 }
-                                if message.author.kind == .cat,
-                                   let trigger = chat.latestMember(conversation.id), message.replyToMessageId == trigger.id,
-                                   message.id == chat.messages[conversation.id]?.last(where: { $0.replyToMessageId == trigger.id })?.id,
-                                   chat.canReply(trigger) {
-                                    Button("重答") { Task { await chat.reply(to: trigger) } }.font(Typo.sans(13))
-                                }
-                            }.id(message.id)
+                                Color.clear.frame(height: 1).id("bottom")
+                            }
+                            .padding(20)
+                            .background(GeometryReader { content in
+                                Color.clear.preference(key: V2ChatBottomKey.self, value: content.frame(in: .named("v2-chat-scroll")).maxY)
+                            })
                         }
-                        ForEach(outboxRows, id: \.displayID) { entry in
-                            VStack(alignment: .trailing, spacing: 6) {
-                                bubble(entry.text, sender: "我", mine: true)
-                                deliveryStatus(entry)
-                            }.frame(maxWidth: .infinity, alignment: .trailing).id(entry.displayID)
+                        .coordinateSpace(name: "v2-chat-scroll")
+                        .defaultScrollAnchor(.bottom)
+                        .scrollDismissesKeyboard(.interactively)
+                        .simultaneousGesture(TapGesture().onEnded { composerFocused = false })
+                        .simultaneousGesture(DragGesture(minimumDistance: 4)
+                            .onChanged { _ in
+                                draggingMessages = true
+                                browsingHistory = !nearBottom
+                            }
+                            .onEnded { _ in draggingMessages = false }
+                        )
+                        .onPreferenceChange(V2ChatBottomKey.self) { bottom in
+                            nearBottom = bottom <= container.size.height + 56
+                            if draggingMessages || nearBottom { browsingHistory = !nearBottom }
                         }
-                        if let active = chat.activeTurns[conversation.id] {
-                            VStack(alignment: .leading, spacing: 8) {
-                                if !chat.hasPersistedReply(active, conversation: conversation.id) {
-                                    bubble(active.stream.text.isEmpty ? (active.stream.terminal == nil ? "团子正在想…" : "这次还没有留下回复") : active.stream.text, sender: "团子", mine: false)
-                                }
-                                if active.stream.terminal == nil {
-                                    HStack(spacing: 12) {
-                                        Text(active.reconnecting ? "正在重新连接…" : "团子正在回复…").foregroundStyle(Palette.ink2)
-                                        Button(active.stopping ? "正在停止…" : "停止") { Task { await chat.stop(conversation.id) } }
-                                            .disabled(active.stopping)
-                                    }.font(Typo.sans(13))
-                                } else if active.stream.terminal == "error" {
-                                    Text("这次回复没能完成").font(Typo.sans(13)).foregroundStyle(Palette.ink2)
-                                    retryButton(active)
-                                } else if active.phase == .stopped {
-                                    Text("已停止").font(Typo.sans(12)).foregroundStyle(Palette.ink2)
-                                    retryButton(active)
-                                }
+                        .onChange(of: chat.messages[conversation.id]?.last?.id) {
+                            if !browsingHistory { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
+                        }
+                        .onChange(of: notificationMessage, initial: true) {
+                            guard let id = notificationMessage else { return }
+                            browsingHistory = true
+                            proxy.scrollTo(id, anchor: .center)
+                            chat.notificationMessageID = nil
+                        }
+                        .onChange(of: outboxRows.last?.displayID) {
+                            browsingHistory = false
+                            withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+                        }
+                        .onChange(of: chat.activeTurns[conversation.id]?.stream.text) {
+                            if !browsingHistory { proxy.scrollTo("bottom", anchor: .bottom) }
+                        }
+                        .onChange(of: jumpToBottomTrigger) {
+                            withAnimation(.easeOut(duration: Metrics.fadeFast)) {
+                                proxy.scrollTo("bottom", anchor: .bottom)
                             }
                         }
-                        if let failure = chat.replyErrors[conversation.id] {
-                            Text(failure).font(Typo.sans(13)).foregroundStyle(Palette.ink2)
-                            if let trigger = chat.failedReplyTarget(conversation.id), chat.canReply(trigger) {
-                                Button("重答") { Task { await chat.reply(to: trigger) } }.font(Typo.sans(13))
+
+                        if browsingHistory {
+                            Button {
+                                browsingHistory = false
+                                jumpToBottomTrigger += 1
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "arrow.down")
+                                        .font(.system(size: 11, weight: .semibold))
+                                    Text("回到最新")
+                                        .font(Typo.sans(12.5, weight: .medium))
+                                }
+                                .foregroundStyle(Palette.ink)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 34)
+                                .background(Palette.card, in: Capsule(style: .continuous))
+                                .softShadow()
                             }
+                            .buttonStyle(PressScaleStyle())
+                            .padding(.trailing, 16)
+                            .padding(.bottom, 12)
+                            .transition(.opacity)
+                            .accessibilityLabel("回到最新消息")
                         }
-                        Color.clear.frame(height: 1).id("bottom")
-                    }.padding(20)
+                    }
                 }
-                .defaultScrollAnchor(.bottom)
-                .scrollDismissesKeyboard(.interactively)
-                .onChange(of: chat.messages[conversation.id]?.last?.id) { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
-                .onChange(of: notificationMessage, initial: true) {
-                    guard let id = notificationMessage else { return }
-                    proxy.scrollTo(id, anchor: .center)
-                    chat.notificationMessageID = nil
-                }
-                .onChange(of: outboxRows.last?.displayID) { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
-                .onChange(of: chat.activeTurns[conversation.id]?.stream.text) { proxy.scrollTo("bottom", anchor: .bottom) }
             }
         }
+        .sensoryFeedback(.impact(weight: .light), trigger: sendTicks)
+        .onChange(of: relayError) { if relayError != nil { dismissedError = nil } }
+        .onChange(of: chat.error) { if chat.error != nil { dismissedError = nil } }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 8) {
-                if let error = relayError ?? chat.error { Text(error).font(Typo.sans(12)).foregroundStyle(Palette.ink2) }
-                HStack(alignment: .bottom, spacing: 12) {
+                if let error = visibleBannerError {
+                    HStack(spacing: 10) {
+                        Text(error)
+                            .font(Typo.sans(12.5))
+                            .foregroundStyle(Palette.ink2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if relayError == nil {
+                            TextLink(text: "重试", size: 12.5) {
+                                dismissedError = nil
+                                Task { await chat.syncConversation(conversation.id) }
+                            }
+                        }
+                        Button {
+                            if relayError != nil { relayError = nil }
+                            else { dismissedError = error }
+                        } label: {
+                            Icons.close(size: IconSize.sm, color: Palette.ink3)
+                                .frame(width: 28, height: 28)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("关闭提示")
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Palette.card, in: RoundedRectangle(cornerRadius: Metrics.radiusSm))
+                }
+                HStack(alignment: .bottom, spacing: 10) {
                     TextField(conversation.kind == .group ? "和大家说点什么…" : "和团子说点什么…", text: draft, axis: .vertical)
                         .font(Typo.sans(16)).foregroundStyle(Palette.ink).lineLimit(1...5).padding(12)
                         .background(Palette.card, in: RoundedRectangle(cornerRadius: Metrics.radiusControl))
+                        .focused($composerFocused)
                         .layoutPriority(1)
                         .accessibilityIdentifier("v2Composer")
+                    if let active = streamingActive {
+                        Button {
+                            Task { await chat.stop(conversation.id) }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Icons.stopSquare(size: IconSize.sm, color: Palette.ink)
+                                Text(active.stopping ? "停止中" : "停止").font(Typo.sans(13.5))
+                            }
+                            .foregroundStyle(Palette.ink)
+                            .padding(.horizontal, 12)
+                            .frame(height: Metrics.minTap)
+                            .background(Palette.card, in: RoundedRectangle(cornerRadius: Metrics.radiusControl))
+                            .softShadow()
+                        }
+                        .buttonStyle(PressScaleStyle())
+                        .fixedSize(horizontal: true, vertical: false)
+                        .disabled(active.stopping)
+                        .accessibilityLabel("停止回复")
+                    }
                     PrimaryButton(height: Metrics.minTap, horizontalPadding: 16, enabled: canSend, shadow: false) {
+                        browsingHistory = false
+                        sendTicks += 1
                         Task { await chat.sendDraft(in: conversation.id) }
                     } label: { Text("发送").font(Typo.sans(14)) }
                     .fixedSize(horizontal: true, vertical: false)
@@ -393,4 +545,9 @@ private struct V2ConversationView: View {
             if !mine { Spacer(minLength: 44) }
         }
     }
+}
+
+private struct V2ChatBottomKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }

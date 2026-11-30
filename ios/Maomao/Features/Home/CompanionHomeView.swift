@@ -35,23 +35,34 @@ struct CompanionHomeView: View {
     // MARK: - 顶部状态条
 
     private var statusBar: some View {
-        Group {
+        let needsRetry = store.v2World?.needsRetry == true
+        let isNight = (store.v2World?.world?.snapshot?.value.dayPhase == "night" || (store.v2World == nil && store.dayPhase.isNight)) && store.world.uses3D
+        return Group {
             if let bridge = store.v2World, bridge.needsRetry {
-                Button("重新连接小院") { bridge.retry() }
-                    .accessibilityHint(store.statusText)
+                Button {
+                    bridge.retry()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("重新连接小院")
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(store.statusText)
             } else {
                 Text(store.statusText)
             }
         }
-            .font(Typo.sans(12.5))
+            .font(Typo.sans(12.5, weight: needsRetry ? .medium : .regular))
             .tracking(track(0.06, 12.5))
-            .foregroundStyle((store.v2World?.world?.snapshot?.value.dayPhase == "night" || (store.v2World == nil && store.dayPhase.isNight)) && store.world.uses3D ? Color.white.opacity(0.92) : Palette.ink2)
+            .foregroundStyle(needsRetry ? Palette.accent : (isNight ? Color.white.opacity(0.92) : Palette.ink2))
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 14)
             .padding(.vertical, 6)
             // 和 Tab 栏同一层玻璃，只是收成一颗胶囊。
-            .liquidGlass(in: Capsule(style: .continuous))
+            .liquidGlass(in: Capsule(style: .continuous), interactive: needsRetry)
             .yardControl("status")
             // 右上角头像钮占掉 16 + 44，留 64 两边对称，最长那句也不碰它。
             .padding(.horizontal, 64)

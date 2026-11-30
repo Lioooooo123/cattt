@@ -135,7 +135,7 @@ final class MenuHost: NSObject, NSApplicationDelegate, NSWindowDelegate {
         timer.resume()
     }
 
-    @MainActor @objc private func openSettings() {
+    @MainActor @objc func openSettings() {
         if settingsWindow == nil {
             let controller = NSHostingController(rootView: BunSettingsView(model: settings))
             let window = NSWindow(contentViewController: controller)
@@ -152,7 +152,9 @@ final class MenuHost: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
-        settingsWindow = nil
+        if (notification.object as? NSWindow) === settingsWindow {
+            settingsWindow = nil
+        }
     }
 
     private func publish(_ state: BunHost.State, supervising: Bool) {
@@ -225,14 +227,16 @@ final class MenuHost: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return true
     }
 
-    @objc private func showCompanion() {
+    @objc func showCompanion() {
         NSApp.activate()
         openCompanion()
     }
 
     private func openCompanion() {
         if window == nil {
-            let controller = NSHostingController(rootView: CompanionWindow(host: host, state: windowState))
+            let controller = NSHostingController(rootView: CompanionWindow(host: host, state: windowState, onOpenSettings: { [weak self] in
+                Task { @MainActor in self?.openSettings() }
+            }))
             let companion = NSWindow(contentViewController: controller)
             companion.title = "团子 · 小院"
             companion.styleMask.insert(.resizable)
@@ -277,16 +281,32 @@ do {
         app.setActivationPolicy(.regular)
         let mainMenu = NSMenu()
         let application = NSMenuItem()
-        application.submenu = NSMenu(title: "团子")
-        application.submenu?.addItem(withTitle: "退出团子", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let appSubmenu = NSMenu(title: "团子")
+        let settingsMenuItem = appSubmenu.addItem(withTitle: "共享设置…", action: #selector(MenuHost.openSettings), keyEquivalent: ",")
+        settingsMenuItem.target = menu
+        appSubmenu.addItem(.separator())
+        appSubmenu.addItem(withTitle: "退出团子", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        application.submenu = appSubmenu
         mainMenu.addItem(application)
         let edit = NSMenuItem()
-        edit.submenu = NSMenu(title: "编辑")
-        edit.submenu?.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        edit.submenu?.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        edit.submenu?.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        edit.submenu?.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        let editSubmenu = NSMenu(title: "编辑")
+        editSubmenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
+        let redoItem = editSubmenu.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "Z")
+        redoItem.keyEquivalentModifierMask = [.command, .shift]
+        editSubmenu.addItem(.separator())
+        editSubmenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editSubmenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editSubmenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editSubmenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.submenu = editSubmenu
         mainMenu.addItem(edit)
+        let windowMenuItem = NSMenuItem()
+        let windowSubmenu = NSMenu(title: "窗口")
+        let openYardItem = windowSubmenu.addItem(withTitle: "打开小院", action: #selector(MenuHost.showCompanion), keyEquivalent: "1")
+        openYardItem.target = menu
+        windowSubmenu.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowMenuItem.submenu = windowSubmenu
+        mainMenu.addItem(windowMenuItem)
         app.mainMenu = mainMenu
         app.delegate = menu
         withExtendedLifetime(menu) { app.run() }

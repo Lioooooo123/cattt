@@ -19,15 +19,17 @@ public struct BunCompanionView: View {
     @StateObject private var model: BunCompanionModel
     let ready: Bool
     let status: String
+    let onOpenSettings: (() -> Void)?
 
-    public init(host: BunHost, ready: Bool, status: String) {
+    public init(host: BunHost, ready: Bool, status: String, onOpenSettings: (() -> Void)? = nil) {
         _model = StateObject(wrappedValue: BunCompanionModel(host: host))
         self.ready = ready
         self.status = status
+        self.onOpenSettings = onOpenSettings
     }
 
     public var body: some View {
-        BunCompanionContent(yard: model.yard, shared: model.shared, chat: model.chat, ready: ready, status: status)
+        BunCompanionContent(yard: model.yard, shared: model.shared, chat: model.chat, ready: ready, status: status, onOpenSettings: onOpenSettings)
     }
 }
 
@@ -39,6 +41,7 @@ private struct BunCompanionContent: View {
     @State private var chatVisible = true
     let ready: Bool
     let status: String
+    let onOpenSettings: (() -> Void)?
 
     var body: some View {
         let connection = ready ? chat.yardConnection : nil
@@ -96,6 +99,12 @@ private struct BunCompanionContent: View {
                 Label("聊天", systemImage: chatVisible ? "bubble.right.fill" : "bubble.right")
             }
             .help(chatVisible ? "隐藏聊天" : "显示聊天")
+            if let onOpenSettings {
+                Button(action: onOpenSettings) {
+                    Label("共享设置", systemImage: "gearshape")
+                }
+                .help("打开共享设置与手机配对（⌘,）")
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)

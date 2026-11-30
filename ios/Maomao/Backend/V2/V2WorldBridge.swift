@@ -108,6 +108,7 @@ final class V2WorldBridge {
         move = next
         watchedRequest = next.id.uuidString.lowercased()
         action = nil
+        announce(activity == "sit" ? "已请团子过来陪坐" : "已请团子过去")
     }
 
     private func start() {

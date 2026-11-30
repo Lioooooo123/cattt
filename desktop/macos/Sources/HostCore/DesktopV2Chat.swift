@@ -32,6 +32,7 @@ final class DesktopV2Chat: ObservableObject {
     private var journal: DesktopV2Journal?
     private var streamTasks: [String: Task<Void, Never>] = [:]
     private var generation: String?
+    private let pacer = PollPacer(interval: .seconds(2))
 
     init(host: BunHost) { enrollmentClient = DesktopV2Enrollment(host: host) }
 
@@ -78,11 +79,12 @@ final class DesktopV2Chat: ObservableObject {
             } catch {
                 if !Task.isCancelled { self.error = error.localizedDescription }
             }
-            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            do { try await pacer.wait() } catch { return }
         }
     }
 
     private func disconnect() {
+        pacer.cancel()
         streamTasks.values.forEach { $0.cancel() }
         streamTasks.removeAll()
         active.removeAll()
@@ -122,7 +124,10 @@ final class DesktopV2Chat: ObservableObject {
     }
 
     func refreshEnrollment() {
-        if client == nil && !busy { enrollment = nil }
+        if client == nil && !busy {
+            enrollment = nil
+            pacer.wake()
+        }
     }
 
     func approve(memberID: String? = nil, newName: String? = nil) async {
@@ -182,7 +187,13 @@ final class DesktopV2Chat: ObservableObject {
             _ = try journal.enqueue(conversationID: conversationID, text: text)
             pending = journal.pending
             drafts[conversationID] = ""
+            issues[conversationID] = nil
+            pacer.wake()
         } catch { issues[conversationID] = error.localizedDescription }
+    }
+
+    func clearIssue(_ conversationID: String) {
+        issues[conversationID] = nil
     }
 
     func loadEarlier(_ id: String) async {
@@ -351,5 +362,47 @@ final class DesktopV2Chat: ObservableObject {
             active[id]?.reconnecting = true
             do { try await Task.sleep(for: .seconds(1)) } catch { return }
         }
+    }
+}
+
+@MainActor
+final class PollPacer {
+    private let interval: Duration
+    private var sleepTask: Task<Void, Never>?
+    private var pendingWake = false
+
+    init(interval: Duration) {
+        self.interval = interval
+    }
+
+    func wake() {
+        pendingWake = true
+        sleepTask?.cancel()
+    }
+
+    func cancel() {
+        pendingWake = false
+        sleepTask?.cancel()
+        sleepTask = nil
+    }
+
+    func wait() async throws {
+        try Task.checkCancellation()
+        if pendingWake {
+            pendingWake = false
+            return
+        }
+        let sleeper = Task<Void, Never> { [interval] in
+            _ = try? await Task.sleep(for: interval)
+        }
+        sleepTask = sleeper
+        await withTaskCancellationHandler {
+            await sleeper.value
+        } onCancel: {
+            sleeper.cancel()
+        }
+        if sleepTask == sleeper { sleepTask = nil }
+        try Task.checkCancellation()
+        pendingWake = false
     }
 }

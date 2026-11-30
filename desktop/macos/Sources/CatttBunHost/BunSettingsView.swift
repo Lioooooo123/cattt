@@ -13,6 +13,7 @@ struct BunSettingsView: View {
     @State private var revoking: Revocation?
     @State private var actionError: String?
     @State private var copied: String?
+    @State private var clearCopiedTask: Task<Void, Never>?
 
     private enum Tab { case mac, household }
 
@@ -108,12 +109,12 @@ struct BunSettingsView: View {
                 Button("复制描述符") {
                     do {
                         copyText(String(decoding: try local.exportJSON(), as: UTF8.self))
-                        copied = "已复制描述符"
+                        showCopied("已复制描述符")
                     } catch { actionError = error.localizedDescription }
                 }
                 Button("复制本机指纹") {
                     copyText(local.fingerprint)
-                    copied = "已复制本机指纹"
+                    showCopied("已复制本机指纹")
                 }
                 if let copied { Text(copied).font(.caption).foregroundStyle(.secondary) }
             }
@@ -124,7 +125,11 @@ struct BunSettingsView: View {
                 Button("导入文件…") { importing = true }
                 Button("从剪贴板导入…") {
                     do {
-                        let value = NSPasteboard.general.string(forType: .string) ?? ""
+                        let value = (NSPasteboard.general.string(forType: .string) ?? "")
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !value.isEmpty else {
+                            throw HostError("剪贴板里还没有 Mac 结对描述符，请先在另一台 Mac 上点击「复制描述符」。")
+                        }
                         try importDescriptor(Data(value.utf8))
                     } catch { actionError = error.localizedDescription }
                 }
@@ -203,6 +208,16 @@ struct BunSettingsView: View {
         }
         actionError = nil
         review = ImportedIdentity(descriptor: descriptor)
+    }
+
+    private func showCopied(_ message: String) {
+        copied = message
+        clearCopiedTask?.cancel()
+        clearCopiedTask = Task {
+            try? await Task.sleep(for: .seconds(2.5))
+            guard !Task.isCancelled else { return }
+            copied = nil
+        }
     }
 
     private func run(_ work: @escaping () async throws -> Void) {

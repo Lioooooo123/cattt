@@ -9,7 +9,8 @@ final class BunHostWindowState: ObservableObject {
 struct CompanionWindow: View {
     let host: BunHost
     @ObservedObject var state: BunHostWindowState
+    let onOpenSettings: () -> Void
     var body: some View {
-        BunCompanionView(host: host, ready: state.hostState == .ready, status: state.hostState.message)
+        BunCompanionView(host: host, ready: state.hostState == .ready, status: state.hostState.message, onOpenSettings: onOpenSettings)
     }
 }

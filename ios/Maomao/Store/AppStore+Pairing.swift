@@ -45,6 +45,7 @@ extension AppStore {
             }
             activateV2Pairing(connection, screen: .home)
             syncHomeFacts()
+            announce("已加入\(connection.identity.household.name)")
         } catch {
             pairingError = V2FamilyJoin.errorMessage(error)
         }
@@ -79,6 +80,7 @@ extension AppStore {
                 let connection = V2Connection(hosts: invitation.hosts, port: invitation.port, fingerprint: invitation.fingerprint, identity: result)
                 try saveV2Pairing(connection, replacing: previous)
                 activateV2Pairing(connection, screen: .chat)
+                announce("已连接家里的电脑")
                 return
             }
             guard let url = v1URL else { throw PairingError.unavailable }
@@ -102,6 +104,7 @@ extension AppStore {
             messages = []; applyServerProfile(result.cat)
             connectBackend(); syncDiary()
             showsPairing = false; pairInvitation = nil; pendingFamilyJoin = nil
+            announce("已连接家里的电脑")
         } catch { pairingError = error.localizedDescription }
     }
 

@@ -45,9 +45,17 @@ struct PairInvitation: Equatable {
     }
 
     static func normalizedCode(_ raw: String) -> String? {
-        let code = raw.replacingOccurrences(of: "-", with: "").uppercased()
+        let code = raw.components(separatedBy: .whitespacesAndNewlines).joined()
+            .replacingOccurrences(of: "-", with: "").uppercased()
         let alphabet = Set("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
         return code.count == 8 && code.allSatisfy { alphabet.contains($0) } ? code : nil
+    }
+    static func parseLink(from raw: String, versions: [Int] = [1, 2]) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.lowercased().hasPrefix("maomao://"),
+              let url = URL(string: trimmed),
+              parse(url, versions: versions) != nil else { return nil }
+        return url
     }
     static func validHost(_ host: String) -> Bool {
         !host.isEmpty && host.count <= 253 && host.utf8.allSatisfy {

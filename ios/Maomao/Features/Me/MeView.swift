@@ -6,6 +6,7 @@ struct MeView: View {
     @EnvironmentObject private var store: AppStore
 
     @State private var showsAgreements = false
+    @State private var confirmsUnpair = false
 
     var body: some View {
         ScrollView {
@@ -40,6 +41,18 @@ struct MeView: View {
             if let resources = store.v2Chat?.resources { V2MemoryCenterView(resources: resources) }
             else { MemoryCenterView(startWithBoundaries: store.memoryShowsBoundaries) }
         }
+        .confirmationDialog("解除与家里电脑的配对？", isPresented: $confirmsUnpair, titleVisibility: .visible) {
+            Button("确认解除配对", role: .destructive) {
+                if store.v2Chat != nil {
+                    Task { await store.unpairV2Host() }
+                } else {
+                    store.unpairHost()
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("解除后需要重新扫描或输入电脑上的配对码才能连接。原记录不会从电脑删除。")
+        }
     }
 
     private var accountSection: some View {
@@ -48,16 +61,19 @@ struct MeView: View {
             if let chat = store.v2Chat {
                 Text("已连接\(chat.connection.identity.household.name) · \(chat.connection.identity.member.displayName)")
                     .font(Typo.sans(14)).foregroundStyle(Palette.ink2)
-                TextLink(text: "解除配对", size: 13) { Task { await store.unpairV2Host() } }
+                HStack(spacing: 20) {
+                    TextLink(text: "使用家庭邀请链接", size: 13) { store.openPairing() }
+                    TextLink(text: "解除配对", size: 13, color: Palette.ink3) { confirmsUnpair = true }
+                }
             } else if store.backend.mode == .paired {
                 Text("已连接家里的电脑").font(Typo.sans(14)).foregroundStyle(Palette.ink2)
                 if let status = store.backendStatus { Text(status).font(Typo.sans(13)).foregroundStyle(Palette.ink3) }
-                TextLink(text: "解除配对", size: 13) { store.unpairHost() }
+                HStack(spacing: 20) {
+                    TextLink(text: "使用家庭邀请链接", size: 13) { store.openPairing() }
+                    TextLink(text: "解除配对", size: 13, color: Palette.ink3) { confirmsUnpair = true }
+                }
             } else {
                 TextLink(text: "连接家里的电脑", size: 14) { store.openPairing() }
-            }
-            if store.hasActivePairing {
-                TextLink(text: "使用家庭邀请链接", size: 13) { store.openPairing() }
             }
             if let error = store.identityError { Text(error).font(Typo.sans(13)).foregroundStyle(Palette.ink3) }
         }

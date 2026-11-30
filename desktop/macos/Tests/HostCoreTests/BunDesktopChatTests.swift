@@ -54,4 +54,35 @@ final class BunDesktopChatTests: XCTestCase {
         try reopened.settle(entryID: id, turn: nil)
         XCTAssertTrue(try DesktopV2Journal(scope: scope, memberID: "me").pending.isEmpty)
     }
+
+    @MainActor
+    func testPollPacerWakesImmediatelyOnSendAndPreQueuedWake() async throws {
+        let pacer = PollPacer(interval: .seconds(10))
+        let clock = ContinuousClock()
+
+        // Wake queued before waiting returns immediately without sleeping.
+        pacer.wake()
+        let immediate = try await clock.measure { try await pacer.wait() }
+        XCTAssertLessThan(immediate, .milliseconds(250))
+
+        // Wake arriving during sleep interrupts the interval promptly.
+        let wakeTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(40))
+            pacer.wake()
+        }
+        let interrupted = try await clock.measure { try await pacer.wait() }
+        await wakeTask.value
+        XCTAssertLessThan(interrupted, .seconds(1))
+
+        // Cancelling the outer task throws CancellationError instead of swallowing it.
+        let waiter = Task { @MainActor in try await pacer.wait() }
+        try await Task.sleep(for: .milliseconds(30))
+        waiter.cancel()
+        do {
+            try await waiter.value
+            XCTFail("Expected wait() to propagate CancellationError")
+        } catch is CancellationError {
+            // Expected.
+        }
+    }
 }

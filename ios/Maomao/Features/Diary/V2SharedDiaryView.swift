@@ -213,7 +213,12 @@ struct V2SharedDiaryView: View {
     private func newEntry() -> V2ResourceEdit {
         let date = Date()
         let zone = TimeZone.current
-        return .init(title: "记一下", text: "", catAllowed: false) { text, allowed in
+        return .init(title: "记一下", text: "", catAllowed: false, onSaved: {
+            if store.selectedDiaryDay != nil {
+                store.selectDiaryDay(nil)
+                store.announce("已记在今天")
+            }
+        }) { text, allowed in
             .addDiary(text: text, recordedAt: Int64(date.timeIntervalSince1970 * 1000),
                       day: DiaryDay.key(for: date, timeZone: zone), timeZone: zone.identifier, catAllowed: allowed)
         }

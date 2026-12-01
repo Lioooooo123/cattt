@@ -4,6 +4,7 @@ export async function notifyPublished(
   env: Env,
   recipients: string[],
   entityId: string,
+  alert?: "团子有新动态" | "约定时间到了" | "团子写好了今天的日记",
 ) {
   const {
     APNS_PRIVATE_KEY: pem,
@@ -41,25 +42,43 @@ export async function notifyPublished(
     );
   for (const id of recipients) {
     const tokens = await env.DB.prepare(
-      "SELECT apns_token,environment FROM device_push_tokens WHERE user_id=?",
+      "SELECT apns_token,environment,updated_at FROM device_push_tokens WHERE user_id=?",
     )
       .bind(id)
-      .all<{ apns_token: string; environment: string }>();
+      .all<{ apns_token: string; environment: string; updated_at: number }>();
     for (const t of tokens.results) {
-      await fetch(
+      const transport = env.APNS_TRANSPORT;
+      const send = transport ? transport.fetch.bind(transport) : fetch;
+      const response = await send(
         `https://api${t.environment === "sandbox" ? ".sandbox" : ""}.push.apple.com/3/device/${encodeURIComponent(t.apns_token)}`,
         {
           method: "POST",
-          redirect: "error",
+          redirect: "manual",
           headers: {
             authorization: "bearer " + jwt,
             "apns-topic": topic,
-            "apns-push-type": "background",
-            "apns-priority": "5",
+            "apns-push-type": alert ? "alert" : "background",
+            "apns-priority": alert ? "10" : "5",
           },
-          body: JSON.stringify({ aps: { "content-available": 1 }, entityId }),
+          body: JSON.stringify({
+            aps: alert
+              ? { alert: { title: "团子", body: alert } }
+              : { "content-available": 1 },
+            entityId,
+          }),
         },
       ).catch(() => undefined); // 离线设备仍可通过增量同步读取结果。
+      if (
+        response?.status === 410 ||
+        (response?.status === 400 &&
+          (await response.json<{ reason?: string }>().catch(() => null))
+            ?.reason === "BadDeviceToken")
+      )
+        await env.DB.prepare(
+          "DELETE FROM device_push_tokens WHERE user_id=? AND apns_token=? AND environment=? AND updated_at=?",
+        )
+          .bind(id, t.apns_token, t.environment, t.updated_at)
+          .run();
     }
   }
 }

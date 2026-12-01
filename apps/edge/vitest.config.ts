@@ -3,6 +3,11 @@ import {
   readD1Migrations,
 } from "@cloudflare/vitest-pool-workers";
 import { defineConfig } from "vitest/config";
+const signing = await crypto.subtle.generateKey(
+  { name: "ECDSA", namedCurve: "P-256" },
+  true,
+  ["sign", "verify"],
+);
 export default defineConfig({
   plugins: [
     cloudflareTest({
@@ -12,30 +17,120 @@ export default defineConfig({
           TEST_EMAIL_LOGIN: "1",
           JWT_SECRET: "local-only-test-signing-secret-32-bytes",
           CATTT_KEK_V1: btoa("0".repeat(32)),
+          APNS_PRIVATE_KEY: btoa(
+            String.fromCharCode(
+              ...new Uint8Array(
+                await crypto.subtle.exportKey("pkcs8", signing.privateKey),
+              ),
+            ),
+          ),
+          APNS_KEY_ID: "test",
+          APNS_TOPIC: "app.cat",
+          APNS_TEAM_ID: "team",
           MIGRATIONS: await readD1Migrations("./migrations"),
         },
         serviceBindings: {
+          APNS_TRANSPORT: async (req) => {
+            const jwt =
+              req.headers.get("authorization")?.slice(7).split(".") ?? [];
+            const valid =
+              jwt.length === 3 &&
+              (await crypto.subtle.verify(
+                { name: "ECDSA", hash: "SHA-256" },
+                signing.publicKey,
+                Uint8Array.from(
+                  atob(jwt[2].replaceAll("-", "+").replaceAll("_", "/")),
+                  (c) => c.charCodeAt(0),
+                ),
+                new TextEncoder().encode(jwt.slice(0, 2).join(".")),
+              ));
+            const payload = (await req.json()) as {
+              aps: Record<string, unknown>;
+            };
+            if (
+              valid &&
+              req.headers.get("apns-push-type") === "alert" &&
+              JSON.stringify(payload.aps.alert) ===
+                JSON.stringify({ title: "团子", body: "约定时间到了" })
+            )
+              return Response.json(
+                { reason: "BadDeviceToken" },
+                { status: 400 },
+              );
+            return new Response(null, {
+              status:
+                valid &&
+                req.headers.get("apns-push-type") === "background" &&
+                payload.aps["content-available"] === 1 &&
+                !JSON.stringify(payload).includes("私有标记")
+                  ? 410
+                  : 403,
+            });
+          },
           MODEL_TRANSPORT: async (request) => {
             const status = Number(new URL(request.url).pathname.split("/")[1]);
             if ([401, 402, 429].includes(status))
               return new Response("sk-integration-secret-1234", { status });
-            const body = (await request.json()) as { model: string };
-            const deltas =
-              body.model === "fast"
-                ? [
-                    JSON.stringify([
+            const body = (await request.json()) as {
+              model: string;
+              messages: { content: string; role: string }[];
+              tools?: { function: { name: string } }[];
+            };
+            if (
+              body.messages.at(-1)?.content === "请替我建提醒喝水" &&
+              body.tools?.some((t) => t.function.name === "create_reminder")
+            ) {
+              const call = {
+                index: 0,
+                id: "remind",
+                function: {
+                  name: "create_reminder",
+                  arguments: JSON.stringify({
+                    content: "喝水",
+                    dueAt: Date.now() + 60000,
+                  }),
+                },
+              };
+              return new Response(
+                "data: " +
+                  JSON.stringify({
+                    choices: [
                       {
-                        action: "ADD",
-                        kind: "episode",
-                        subject: null,
-                        predicate: "近况",
-                        quote: "赶上线",
-                        content: "赶上线",
-                        relay_policy: "no_relay",
+                        delta: { tool_calls: [call] },
+                        finish_reason: "tool_calls",
                       },
-                    ]),
-                  ]
-                : ["喵", "你好"];
+                    ],
+                  }) +
+                  "\n\n",
+              );
+            }
+            const deltas = body.messages[0]?.content.includes("按托付生成报告")
+              ? [
+                  JSON.stringify({
+                    content: "去公园",
+                    needsSupplement:
+                      !body.messages[1]?.content.includes("公园"),
+                  }),
+                ]
+              : body.messages[0]?.content.includes("短日记")
+                ? ["今天和大家一起看了薄荷。"]
+                : body.messages[0]?.content.includes("压缩画像")
+                  ? ["这位成员在赶上线"]
+                  : body.model === "fast"
+                    ? [
+                        JSON.stringify([
+                          {
+                            action: "ADD",
+                            kind: "episode",
+                            subject: null,
+                            predicate: "近况",
+                            quote: "赶上线",
+                            content: "赶上线",
+                            relay_policy: "no_relay",
+                          },
+                        ]),
+                      ]
+                    : ["喵", "你好"];
             return new Response(
               new ReadableStream({
                 async start(controller) {
@@ -47,6 +142,7 @@ export default defineConfig({
                       new TextEncoder().encode(
                         "data: " +
                           JSON.stringify({
+                            usage: { prompt_tokens: 8, completion_tokens: 4 },
                             choices: [
                               {
                                 delta: { content: delta },

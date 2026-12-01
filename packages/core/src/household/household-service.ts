@@ -1,3 +1,5 @@
+import { bindTicketTools } from "../storage/tickets";
+import type { Tool } from "../agent/turn-runner";
 import { ContextAssembler } from "../context/assembler";
 import { bindArchaeology } from "../memory/tools";
 import { runTurn } from "../agent/turn-runner";
@@ -72,6 +74,7 @@ export class HouseholdService {
         throw new DomainError("conflict");
       if (c.status !== "active") throw new DomainError("forbidden");
       let assistant: Message | null = null;
+      const duplicate = !!user;
       if (user) {
         assistant = this.db.queryOne<Message>(
           "SELECT * FROM messages WHERE id=json_extract((SELECT meta_json FROM messages WHERE id=?),'$.turnId')",
@@ -116,6 +119,7 @@ export class HouseholdService {
       }
       if (!assistant) throw new DomainError("conflict");
       return {
+        duplicate,
         userMessage: user,
         assistantMessage: assistant,
         turnId: assistant.id,
@@ -193,6 +197,7 @@ export class HouseholdService {
       delta: string;
       offset: number;
     }) => void,
+    afterTicket?: () => Promise<void>,
   ) {
     let next: string | null = initial;
     while (next) {
@@ -267,7 +272,19 @@ export class HouseholdService {
             ...recentMessages,
           ],
           signal: state.controller.signal,
-          tools: bindArchaeology(ctx.tools),
+          tools: new Map<string, Tool>([
+            ...bindArchaeology(ctx.tools),
+            ...(afterTicket
+              ? bindTicketTools(
+                  this.db,
+                  this.clock,
+                  user.sender_member_id,
+                  c.id,
+                  user.id,
+                  afterTicket,
+                )
+              : []),
+          ]),
           clock: this.clock,
           delta: (text, offset) => {
             state.draft += text;
@@ -370,7 +387,8 @@ export class HouseholdService {
       if (!m) throw new DomainError("forbidden");
       if (content === null)
         return retire(this.db, m, this.clock.now(), null, true);
-      const nextTerms = searchTerms === undefined ? m.search_terms : searchTerms;
+      const nextTerms =
+        searchTerms === undefined ? m.search_terms : searchTerms;
       this.db.exec(
         "UPDATE memories SET content=?,search_terms=?,is_manual=1,updated_at=max(updated_at+1,?) WHERE id=?",
         [content, nextTerms, this.clock.now(), id],
@@ -450,6 +468,12 @@ export class HouseholdService {
         "SELECT id FROM tickets WHERE creator_member_id=? OR target_conversation_id IN (" +
         dm +
         ")";
+      this.db.exec(
+        "DELETE FROM scheduled_jobs WHERE json_extract(payload_json,'$.runId') IN (SELECT run_id FROM ticket_runs WHERE ticket_id IN (" +
+          tickets +
+          ")) OR json_extract(payload_json,'$.sources[0].id') IN (SELECT id FROM diaries WHERE author_member_id=?)",
+        [viewer, viewer, viewer],
+      );
       this.db.exec(
         "DELETE FROM ticket_runs WHERE ticket_id IN (" + tickets + ")",
         [viewer, viewer],

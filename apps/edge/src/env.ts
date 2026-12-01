@@ -3,6 +3,8 @@ export interface JobParams {
   objectId: string;
   runId: string;
   conversationId?: string;
+  sources?: import("@cattt/core").Evidence[];
+  diaryDate?: string;
   sourceIds?: string[];
   report?: { content: string; diaryDate?: string };
   needsSupplement?: boolean;
@@ -20,6 +22,7 @@ export interface Env {
   APPLE_VERIFIER?: Fetcher;
   EMAIL_VERIFIER?: Fetcher;
   MODEL_TRANSPORT?: Fetcher;
+  APNS_TRANSPORT?: Fetcher;
   APNS_TEAM_ID?: string;
   APNS_KEY_ID?: string;
   APNS_PRIVATE_KEY?: string;

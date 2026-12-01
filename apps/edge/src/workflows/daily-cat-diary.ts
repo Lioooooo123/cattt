@@ -9,8 +9,19 @@ export class DailyCatDiaryWorkflow extends WorkflowEntrypoint<Env, JobParams> {
     const actor = this.env.HOUSEHOLDS.get(
       this.env.HOUSEHOLDS.idFromString(payload.objectId),
     );
-    await step.do("publish", () =>
-      actor.submitWorkflowReport(payload.runId, payload.report),
-    );
+    try {
+      const report =
+        payload.report ??
+        (await step.do("generate", () =>
+          actor.generateReport(payload.runId, payload.diaryDate),
+        ));
+      if (!report) throw Error("来源失效");
+      await step.do("publish", () =>
+        actor.submitWorkflowReport(payload.runId, report),
+      );
+    } catch (error) {
+      await step.do("close", () => actor.finishWorkflowFailure(payload.runId));
+      throw error;
+    }
   }
 }

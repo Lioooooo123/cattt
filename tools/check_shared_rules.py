@@ -113,7 +113,7 @@ def behavior_rows():
 
     ts_src = os.path.join(tmp, 'dump.mjs')
     datasets = []
-    for name, path in [('旧后端', 'server/src/runtime/behavior.ts'), ('新宿主', 'host/src/world/behavior.ts')]:
+    for name, path in [('旧后端', 'server/src/runtime/behavior.ts'), ('新宿主', 'host/src/world/behavior.ts'), ('云端核心', 'packages/core/src/world/behavior.ts')]:
         with open(ts_src, 'w', encoding='utf-8') as f:
             f.write(TS_DUMP % os.path.join(ROOT, path))
         try:
@@ -129,7 +129,7 @@ def check_behavior():
     ios_rows, datasets = behavior_rows()
     for name, rows in datasets:
         compare_behavior(ios_rows, rows, name)
-    return f"{len(ios_rows)} 组行为参数在 iOS、旧后端和新宿主完全一致"
+    return f"{len(ios_rows)} 组行为参数在 iOS、旧后端、新宿主和云端核心完全一致"
 
 
 def compare_behavior(ios_rows, server_rows, name):
@@ -183,9 +183,9 @@ def check_destinations():
     ids = [d['id'] for d in scene['destinations']]
     names = [d['name'] for d in scene['destinations']]
 
-    for path in WORLD_PROTOCOLS:
+    for path in (*WORLD_PROTOCOLS, 'packages/core/src/world/yard.ts'):
         protocol = read(path)
-        protocol_ids = re.findall(r"""['"]([a-z]+)['"]""", re.search(r'destinationIds = \[(.*?)\]', protocol).group(1))
+        protocol_ids = re.findall(r"""['"]([a-z]+)['"]""", re.search(r'destinationIds = \[(.*?)\]', protocol, re.S).group(1))
         if protocol_ids != ids:
             fail('地点表与 scene.json 不一致', [f'scene.json {ids}', f'{path} {protocol_ids}'])
 
@@ -194,7 +194,7 @@ def check_destinations():
     if ios_names != names:
         fail('地点表 · iOS Location.all 与 scene.json 顺序或名字不一致（模拟器按数组下标取地点）',
              [f'scene.json {names}', f'Location.all {ios_names}'])
-    return f"{len(ids)} 个地点的 id 与名称顺序在 scene.json、旧后端、新宿主、iOS 一致"
+    return f"{len(ids)} 个地点的 id 与名称顺序在 scene.json、旧后端、新宿主、云端核心、iOS 一致"
 
 
 # ---------- 4. 场景版本 ----------

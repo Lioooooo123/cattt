@@ -3,6 +3,22 @@ import { Hono } from "hono";
 import { z } from "zod";
 import {
   archaeologyDefinitions,
+  destinationIds,
+  type YardAction,
+  refreshProfileCards,
+  type Evidence,
+  type Category,
+  createTicket,
+  listTickets,
+  cancelTicket,
+  ticketRun,
+  markTicketWaitingInput,
+  dispatchTicket,
+  workflowSnapshot,
+  createClient,
+  providerPresets,
+  usageSummary,
+  ticketDefinitions,
   applyHouseholdMigrations,
   HouseholdService,
   DomainError,
@@ -33,10 +49,11 @@ import { DoSqlDriver } from "./sql-driver";
 import { notifyPublished } from "../push/apns";
 const clock = systemClock;
 const byok = z.strictObject({
-  provider: z.string().min(1),
-  baseUrl: z.url(),
-  smart: z.string().min(1),
-  fast: z.string().min(1),
+  provider: z.enum(["deepseek", "openrouter", "openai", "gemini", "custom"]),
+  baseUrl: z.url().optional(),
+  verify: z.boolean().optional(),
+  smart: z.string().min(1).optional(),
+  fast: z.string().min(1).optional(),
   key: z.string().min(1),
   dailyBgTokenLimit: z.number().int().nonnegative().optional(),
 });
@@ -99,6 +116,8 @@ export class HouseholdDO extends DurableObject<Env> {
     this.db.exec(
       "CREATE TABLE IF NOT EXISTS extracted_sources(id TEXT PRIMARY KEY)",
     );
+    if (this.scheduleDaily())
+      this.ctx.blockConcurrencyWhile(() => this.reconcileAlarm());
     const app = this.routes;
     app.onError((e, c) => {
       const code =
@@ -169,6 +188,19 @@ export class HouseholdDO extends DurableObject<Env> {
         result.assistantMessage.reply_to_id === result.userMessage.id
       )
         this.ctx.waitUntil(this.drive(result.turnId, id));
+      if (this.owner(id) === null && !result.duplicate) {
+        const online = this.online();
+        const recipients = this.db
+          .query<{ id: string }>(
+            "SELECT id FROM members WHERE left_at IS NULL AND id!=?",
+            [c.var.member],
+          )
+          .map((r) => r.id)
+          .filter((id) => !online.includes(id));
+        this.ctx.waitUntil(
+          notifyPublished(this.env, recipients, result.userMessage.id),
+        );
+      }
       await this.reconcileAlarm();
       return c.json(result, 202);
     });
@@ -189,14 +221,41 @@ export class HouseholdDO extends DurableObject<Env> {
         this.ctx.waitUntil(this.drive(follow.id, row.conversation_id));
       return c.json({ ok: true });
     });
-    app.put("/diaries", async (c) =>
-      c.json({
-        id: this.service.saveDiary(
-          c.var.member,
-          diary.parse(await c.req.json()),
-        ),
-      }),
-    );
+    app.put("/diaries", async (c) => {
+      const id = this.service.saveDiary(
+        c.var.member,
+        diary.parse(await c.req.json()),
+      );
+      await this.reconcileAlarm();
+      return c.json({ id });
+    });
+    app.post("/tickets", async (c) => {
+      const ticket = createTicket(
+        this.db,
+        clock,
+        c.var.member,
+        await c.req.json(),
+      );
+      await this.reconcileAlarm();
+      return c.json(ticket);
+    });
+    app.get("/tickets", (c) => c.json(listTickets(this.db, c.var.member)));
+    app.post("/tickets/:id/cancel", async (c) => {
+      cancelTicket(this.db, clock, c.var.member, c.req.param("id"));
+      await this.reconcileAlarm();
+      return c.json({ ok: true });
+    });
+    app.post("/tickets/:id/supplement", async (c) => {
+      const payload = z
+        .strictObject({ content: z.string().trim().min(1).max(4000) })
+        .parse(await c.req.json());
+      const run = ticketRun(this.db, c.var.member, c.req.param("id"));
+      if (run.status !== "waiting_input") throw new DomainError("conflict");
+      await (
+        await this.env.DELEGATION_WORKFLOW.get(run.run_id)
+      ).sendEvent({ type: "user-supplement", payload });
+      return c.json({ ok: true });
+    });
     app.patch("/memories/:id", async (c) => {
       const b = z
         .strictObject({
@@ -218,16 +277,87 @@ export class HouseholdDO extends DurableObject<Env> {
     });
     app.put("/byok", async (c) => {
       const b = byok.parse(await c.req.json());
-      return c.json(
-        await configureByok(this.db, clock, c.var.member, this.kek(), b),
+      const config = z
+        .object({
+          baseUrl: z.url(),
+          smart: z.string().min(1),
+          fast: z.string().min(1),
+        })
+        .parse({ ...providerPresets[b.provider], ...b });
+      if (b.verify) {
+        await createClient({
+          ...config,
+          key: b.key,
+          model: config.fast,
+          maxOutputTokens: 8,
+          fetcher: this.env.MODEL_TRANSPORT?.fetch.bind(
+            this.env.MODEL_TRANSPORT,
+          ),
+        })(
+          [{ role: "user", content: "回复好" }],
+          new AbortController().signal,
+          () => {},
+        );
+      }
+      const result = await configureByok(
+        this.db,
+        clock,
+        c.var.member,
+        this.kek(),
+        { ...b, ...config, verified: b.verify },
       );
+      this.scheduleDaily();
+      await this.reconcileAlarm();
+      return c.json({ ...result, verified: !!b.verify });
     });
+    app.get("/usage", (c) =>
+      c.json(
+        usageSummary(
+          this.db,
+          c.var.member,
+          z.coerce
+            .number()
+            .int()
+            .min(1)
+            .max(365)
+            .parse(c.req.query("days") ?? 30),
+        ),
+      ),
+    );
     app.get("/byok", (c) => c.json(getByokPublicView(this.db, c.var.member)));
+    app.get("/yard", (c) =>
+      c.json({ intent: this.advance(false), members: this.online("yard") }),
+    );
     app.post("/yard/action", async (c) => {
-      const b = z
-        .strictObject({ water: z.boolean().default(false) })
+      const action = z
+        .union([
+          z.strictObject({ type: z.enum(["pet", "pour_water"]) }),
+          z.strictObject({
+            type: z.literal("set_weather"),
+            weather: z.enum(["sunny", "cloudy", "rain"]),
+          }),
+          z.strictObject({
+            type: z.literal("invite_seat"),
+            location: z.enum(destinationIds),
+          }),
+          z.strictObject({ water: z.boolean() }),
+        ])
         .parse(await c.req.json());
-      return c.json(this.advance(b.water));
+      if ("water" in action)
+        return c.json(
+          this.advance(
+            false,
+            action.water ? { type: "pour_water" } : undefined,
+          ),
+        );
+      return c.json(
+        this.advance(
+          false,
+          action.type === "invite_seat"
+            ? { ...action, memberId: c.var.member }
+            : action,
+        ),
+      );
     });
     app.get("/ws", (c) => {
       if (c.req.header("Upgrade")?.toLowerCase() !== "websocket")
@@ -314,7 +444,19 @@ export class HouseholdDO extends DurableObject<Env> {
     ws.close(1011, "连接异常");
     this.presence();
   }
-  private advance(water: boolean) {
+  private online(scene?: string) {
+    return [
+      ...new Set(
+        this.ctx
+          .getWebSockets()
+          .filter((w) => w.readyState === WebSocket.OPEN)
+          .map((w) => w.deserializeAttachment() as Attachment)
+          .filter((a) => !scene || a.scene === scene)
+          .map((a) => a.memberId),
+      ),
+    ];
+  }
+  private advance(water: boolean, interaction?: YardAction) {
     const now = Date.now(),
       prior = getSoul(this.db, "yard_intent") as YardIntent | null;
     const intent = advanceYardIntent(prior ?? { action: "watch", since: now }, {
@@ -322,6 +464,7 @@ export class HouseholdDO extends DurableObject<Env> {
       hour: new Date(now).getUTCHours(),
       rain: false,
       water,
+      interaction,
       behavior: compileBehavior("slow", {}),
     });
     if (intent !== prior) {
@@ -330,13 +473,13 @@ export class HouseholdDO extends DurableObject<Env> {
     }
     return intent;
   }
-  join(
+  async join(
     id: string,
     nickname: string,
     invite?: { code: string; expiresAt: number; creator: string },
   ) {
     try {
-      return this.db.transaction(() => {
+      const result = this.db.transaction(() => {
         if (invite) {
           const prior = this.db.queryOne<{ member: string }>(
             "SELECT member FROM invitation_receipts WHERE code=?",
@@ -356,6 +499,9 @@ export class HouseholdDO extends DurableObject<Env> {
         this.service.join(id, nickname);
         return "ok";
       });
+      this.scheduleDaily();
+      await this.reconcileAlarm();
+      return result;
     } catch (e) {
       if (e instanceof DomainError) return e.code;
       throw e;
@@ -373,7 +519,7 @@ export class HouseholdDO extends DurableObject<Env> {
     )
       this.service.leave(member);
     this.db.exec(
-      "DELETE FROM extracted_sources WHERE id NOT IN (SELECT id FROM messages)",
+      "DELETE FROM extracted_sources WHERE id NOT IN (SELECT id FROM messages UNION ALL SELECT 'diary:'||id||':rev:'||rev FROM diaries WHERE cat_allowed=1 AND deleted_at IS NULL)",
     );
     for (const ws of this.ctx.getWebSockets())
       if ((ws.deserializeAttachment() as Attachment).memberId === member)
@@ -381,16 +527,22 @@ export class HouseholdDO extends DurableObject<Env> {
     this.presence();
     await this.reconcileAlarm();
   }
-  private model(category: "chat" | "memory"): Model {
+  private model(category: Category): Model {
     return async (messages, signal, delta) => {
       const record = getByokSecretRecord(this.db);
       if (!record) throw new DomainError("byok_unauthorized");
       return withApiKey(this.kek(), record, (key) =>
         meteredClient(this.db, clock, category, {
           key,
-          model: category === "chat" ? record.smart_model : record.fast_model,
+          model:
+            category === "chat" || category === "delegation"
+              ? record.smart_model
+              : record.fast_model,
           baseUrl: record.base_url,
-          tools: category === "chat" ? archaeologyDefinitions : undefined,
+          tools:
+            category === "chat"
+              ? [...archaeologyDefinitions, ...ticketDefinitions]
+              : undefined,
           maxOutputTokens: 2048,
           fetcher: this.env.MODEL_TRANSPORT
             ? (url, init) => this.env.MODEL_TRANSPORT!.fetch(url, init)
@@ -426,6 +578,7 @@ export class HouseholdDO extends DurableObject<Env> {
           if (live) live.draft += event.delta;
           this.broadcastToScope(owner, event);
         },
+        () => this.reconcileAlarm(),
       );
     } catch {
       // runTurn calls finish before rethrowing. Context assembly can also fail
@@ -447,8 +600,9 @@ export class HouseholdDO extends DurableObject<Env> {
       const r = this.db.queryOne<{
         report_json: string;
         target_conversation_id: string;
+        kind: string;
       }>(
-        "SELECT r.report_json,t.target_conversation_id FROM ticket_runs r JOIN tickets t ON t.id=r.ticket_id WHERE r.run_id=?",
+        "SELECT r.report_json,t.target_conversation_id,t.kind FROM ticket_runs r JOIN tickets t ON t.id=r.ticket_id WHERE r.run_id=?",
         [runId],
       )!;
       this.broadcastToScope(this.owner(r.target_conversation_id), {
@@ -456,16 +610,131 @@ export class HouseholdDO extends DurableObject<Env> {
         id,
       });
       this.ctx.waitUntil(
-        notifyPublished(this.env, JSON.parse(r.report_json).recipients, id),
+        notifyPublished(
+          this.env,
+          (JSON.parse(r.report_json).recipients as string[]).filter(
+            (m) => !this.online().includes(m),
+          ),
+          id,
+          typeof report === "object" && report && "diaryDate" in report
+            ? "团子写好了今天的日记"
+            : r.kind === "reminder"
+              ? "约定时间到了"
+              : "团子有新动态",
+        ),
       );
     }
     return id;
   }
-  async extractSource(id: string) {
+  private scheduleDaily(after = Date.now()) {
+    if (!getByokSecretRecord(this.db)) return;
+    const group = this.db.queryOne<{ id: string; creator: string }>(
+      "SELECT c.id,(SELECT id FROM members WHERE left_at IS NULL ORDER BY joined_at,id LIMIT 1) creator FROM conversations c WHERE kind='group' AND status='active'",
+    );
+    if (!group) return;
+    const due = Math.floor(after / 86400000) * 86400000 + 21 * 3600000;
+    const at = due > after ? due : due + 86400000;
+    const diaryDate = new Date(at).toISOString().slice(0, 10);
+    const id = "daily:" + group.id + ":" + diaryDate,
+      now = Date.now();
+    return this.db.transaction(() => {
+      if (this.db.queryOne("SELECT id FROM scheduled_jobs WHERE id=?", [id]))
+        return;
+      const runId = dispatchTicket(this.db, clock, {
+        creator: group.creator,
+        target: group.id,
+        kind: "cat_diary",
+        sources: [],
+      });
+      this.db.exec(
+        "INSERT INTO scheduled_jobs VALUES(?,'daily_cat_diary',?,?,'pending',?,?)",
+        [id, at, JSON.stringify({ diaryDate, runId }), now, now],
+      );
+      return true;
+    });
+  }
+  waiting(runId: string, waiting: boolean, question?: string) {
+    markTicketWaitingInput(this.db, runId, waiting, question);
+  }
+  async generateReport(
+    runId: string,
+    diaryDate?: string,
+    supplement?: string,
+  ): Promise<{
+    content: string;
+    diaryDate?: string;
+    needsSupplement?: boolean;
+  } | null> {
+    const context = workflowSnapshot(this.db, clock, runId, diaryDate);
+    if (!context) return null;
+    if (context.kind === "reminder") return { content: context.instruction };
+    const result = await this.model(diaryDate ? "cat_diary" : "delegation")(
+      [
+        {
+          role: "system",
+          content: diaryDate
+            ? "根据提供的共享事实，用团子的口吻写今天的短日记。"
+            : "按托付生成报告。输出 JSON 对象 {content:string,needsSupplement:boolean}，缺信息时要求补充。",
+        },
+        { role: "user", content: JSON.stringify({ ...context, supplement }) },
+      ],
+      new AbortController().signal,
+      () => {},
+    );
+    if (diaryDate) return { content: result.text, diaryDate };
+    return z
+      .strictObject({
+        content: z.string().min(1),
+        needsSupplement: z.boolean().default(false),
+      })
+      .parse(JSON.parse(result.text));
+  }
+  finishWorkflowFailure(runId: string) {
+    this.db.transaction(() => {
+      this.db.exec(
+        "UPDATE tickets SET status='failed' WHERE status IN ('running','waiting_input') AND id=(SELECT ticket_id FROM ticket_runs WHERE run_id=? AND status='dispatched')",
+        [runId],
+      );
+      this.db.exec(
+        "UPDATE ticket_runs SET status='rejected' WHERE run_id=? AND status='dispatched'",
+        [runId],
+      );
+    });
+  }
+  async refreshProfiles() {
+    await refreshProfileCards(
+      this.db,
+      clock,
+      getByokSecretRecord(this.db)
+        ? async (content) =>
+            (
+              await this.model("memory")(
+                [
+                  {
+                    role: "system",
+                    content: "忠实压缩画像为400字以内，保留主语及来源。",
+                  },
+                  { role: "user", content },
+                ],
+                new AbortController().signal,
+                () => {},
+              )
+            ).text
+        : undefined,
+    );
+  }
+  async extractSource(input: string | Evidence) {
+    const evidence =
+      typeof input === "string"
+        ? { type: "message" as const, id: input, rev: 1 }
+        : input;
+    const id =
+      evidence.type === "message"
+        ? evidence.id
+        : `diary:${evidence.id}:rev:${evidence.rev}`;
     if (this.db.queryOne("SELECT 1 FROM extracted_sources WHERE id=?", [id]))
       return;
-    const evidence = { type: "message" as const, id, rev: 1 },
-      source = sourceEvidence(this.db, evidence);
+    const source = sourceEvidence(this.db, evidence);
     if (!source || !getByokSecretRecord(this.db)) return;
     const result = await this.model("memory")(
       [
@@ -484,6 +753,7 @@ export class HouseholdDO extends DurableObject<Env> {
       if (
         !this.db.queryOne("SELECT 1 FROM extracted_sources WHERE id=?", [id])
       ) {
+        if (!sourceEvidence(this.db, evidence)) return;
         applyExtraction(this.db, clock, evidence, JSON.parse(result.text));
         this.db.exec("INSERT INTO extracted_sources VALUES(?)", [id]);
       }
@@ -514,7 +784,7 @@ export class HouseholdDO extends DurableObject<Env> {
         const runId =
           data.runId ?? job.id.replaceAll(":", "-") + "-" + job.created_at;
         const params = { ...data, runId, objectId: this.ctx.id.toString() };
-        if (job.kind === "extract_debounce") {
+        if (job.kind === "extract_debounce" && !data.sources) {
           params.sourceIds = this.db
             .query<{ id: string }>(
               "SELECT id FROM messages WHERE conversation_id=? AND sender_kind='member' AND id NOT IN (SELECT id FROM extracted_sources) ORDER BY rowid",
@@ -528,6 +798,10 @@ export class HouseholdDO extends DurableObject<Env> {
             : job.kind === "ticket_due"
               ? this.env.DELEGATION_WORKFLOW
               : this.env.DAILY_CAT_DIARY_WORKFLOW;
+        if (job.kind === "daily_cat_diary")
+          this.scheduleDaily(
+            Math.max(Date.now(), Date.parse(data.diaryDate + "T21:00:00Z")),
+          );
         await workflow.createBatch([{ id: runId, params }]);
         this.db.exec(
           "UPDATE scheduled_jobs SET status='done' WHERE id=? AND status='dispatched' AND created_at=?",

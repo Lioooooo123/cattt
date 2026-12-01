@@ -134,6 +134,43 @@ app.use("/api/*", async (c, next) => {
   c.set("session", session);
   await next();
 });
+app.put("/api/devices/push-token", async (c) => {
+  const { user_id, device_id } = c.var.session;
+  const b = z
+    .strictObject({
+      apnsToken: z.string().regex(/^(?:[a-f0-9]{2}){1,256}$/i),
+      deviceId: z.string().optional(),
+      environment: z.enum(["production", "sandbox"]),
+      platform: z.enum(["ios", "macos"]).default("ios"),
+    })
+    .parse(await c.req.json());
+  if (b.deviceId !== undefined && b.deviceId !== device_id)
+    return c.json({ error: "forbidden" }, 403);
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      "DELETE FROM device_push_tokens WHERE apns_token=? AND environment=?",
+    ).bind(b.apnsToken.toLowerCase(), b.environment),
+    c.env.DB.prepare(
+      "INSERT OR REPLACE INTO device_push_tokens VALUES(?,?,?,?,?,?)",
+    ).bind(
+      user_id,
+      device_id,
+      b.platform,
+      b.apnsToken.toLowerCase(),
+      b.environment,
+      Date.now(),
+    ),
+  ]);
+  return c.json({ ok: true });
+});
+app.delete("/api/devices/push-token", async (c) => {
+  await c.env.DB.prepare(
+    "DELETE FROM device_push_tokens WHERE user_id=? AND device_id=?",
+  )
+    .bind(c.var.session.user_id, c.var.session.device_id)
+    .run();
+  return c.json({ ok: true });
+});
 app.post("/api/auth/logout", async (c) => {
   await c.env.DB.prepare("UPDATE sessions SET revoked_at=? WHERE id=?")
     .bind(Date.now(), c.var.session.id)

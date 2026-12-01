@@ -43,6 +43,7 @@ export async function configureByok(
     key: string;
     dailyBgTokenLimit?: number;
     testOrigins?: readonly string[];
+    verified?: boolean;
   },
 ) {
   const url = validateBaseUrl(config.baseUrl, config.testOrigins),
@@ -65,7 +66,8 @@ export async function configureByok(
       now,
     ],
   );
-  return { keyMask: box.key_mask, verified: false };
+  if (config.verified) markByokVerified(db, now);
+  return { keyMask: box.key_mask, verified: !!config.verified };
 }
 
 export function getByokPublicView(
@@ -102,3 +104,27 @@ export function markByokVerified(db: SqlDriver, now: number) {
     [now, now],
   );
 }
+
+export const providerPresets = {
+  deepseek: {
+    baseUrl: "https://api.deepseek.com",
+    smart: "deepseek-v4-pro",
+    fast: "deepseek-flash",
+  },
+  openrouter: {
+    baseUrl: "https://openrouter.ai/api/v1",
+    smart: "openai/gpt-4.1",
+    fast: "openai/gpt-4.1-mini",
+  },
+  openai: {
+    baseUrl: "https://api.openai.com/v1",
+    smart: "gpt-4.1",
+    fast: "gpt-4.1-mini",
+  },
+  gemini: {
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+    smart: "gemini-2.5-pro",
+    fast: "gemini-2.5-flash",
+  },
+  custom: {},
+} as const;

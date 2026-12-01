@@ -58,3 +58,173 @@ export function dispatchTicket(
     return runId;
   });
 }
+
+import { z } from "zod";
+export const ticketInput = z.strictObject({
+  kind: z.enum(["reminder", "delegation", "relay"]),
+  target: z.string().min(1),
+  content: z.string().trim().min(1).max(4000),
+  dueAt: z.number().int().nonnegative().optional(),
+  sources: z
+    .array(
+      z.strictObject({
+        type: z.enum(["memory", "message", "diary"]),
+        id: z.string(),
+        rev: z.number().int().optional(),
+      }),
+    )
+    .max(32)
+    .default([]),
+});
+export function createTicket(
+  db: SqlDriver,
+  clock: Clock,
+  creator: string,
+  input: unknown,
+) {
+  const t = ticketInput.parse(input);
+  if (
+    (t.kind === "relay" && !t.sources.length) ||
+    (t.kind === "reminder" && t.dueAt === undefined)
+  )
+    throw new DomainError("invalid");
+  return db.transaction(() => {
+    const runId = dispatchTicket(db, clock, { ...t, creator });
+    const { id } = db.queryOne<{ id: string }>(
+      "SELECT ticket_id id FROM ticket_runs WHERE run_id=?",
+      [runId],
+    )!;
+    const now = clock.now();
+    db.exec(
+      "UPDATE tickets SET due_at=?,spec_json=json_set(spec_json,'$.content',?) WHERE id=?",
+      [t.dueAt ?? null, t.content, id],
+    );
+    db.exec(
+      "INSERT INTO scheduled_jobs VALUES(?,'ticket_due',?,?,'pending',?,?)",
+      [runId, t.dueAt ?? now, JSON.stringify({ runId }), now, now],
+    );
+    return { id, runId };
+  });
+}
+export function listTickets(db: SqlDriver, viewer: string) {
+  assertViewer(db, { scope: "dm", viewerMemberId: viewer });
+  return db.query(
+    "SELECT id,kind,status,due_at,target_conversation_id,json_extract(result_json,'$.question') question,json_extract(spec_json,'$.content') content FROM tickets WHERE creator_member_id=? AND json_extract(spec_json,'$.artifact')!='cat_diary' ORDER BY created_at DESC",
+    [viewer],
+  );
+}
+export function ticketRun(db: SqlDriver, viewer: string, id: string) {
+  assertViewer(db, { scope: "dm", viewerMemberId: viewer });
+  const row = db.queryOne<{ run_id: string; status: string }>(
+    "SELECT r.run_id,t.status FROM tickets t JOIN ticket_runs r ON r.ticket_id=t.id WHERE t.id=? AND t.creator_member_id=?",
+    [id, viewer],
+  );
+  if (!row) throw new DomainError("forbidden");
+  return row;
+}
+export function cancelTicket(
+  db: SqlDriver,
+  clock: Clock,
+  viewer: string,
+  id: string,
+) {
+  db.transaction(() => {
+    const run = ticketRun(db, viewer, id);
+    if (run.status === "cancelled") return;
+    if (!["running", "waiting_input"].includes(run.status))
+      throw new DomainError("conflict");
+    db.exec("UPDATE tickets SET status='cancelled',updated_at=? WHERE id=?", [
+      clock.now(),
+      id,
+    ]);
+    db.exec("UPDATE ticket_runs SET status='cancelled' WHERE run_id=?", [
+      run.run_id,
+    ]);
+    db.exec("UPDATE scheduled_jobs SET status='cancelled' WHERE id=?", [
+      run.run_id,
+    ]);
+    appendEvent(db, clock.now(), "ticket", id, viewer);
+  });
+}
+export function markTicketWaitingInput(
+  db: SqlDriver,
+  runId: string,
+  waiting: boolean,
+  question?: string,
+) {
+  db.exec(
+    "UPDATE tickets SET status=?,result_json=? WHERE status=? AND id=(SELECT ticket_id FROM ticket_runs WHERE run_id=? AND status='dispatched')",
+    [
+      waiting ? "waiting_input" : "running",
+      waiting && question ? JSON.stringify({ question }) : null,
+      waiting ? "running" : "waiting_input",
+      runId,
+    ],
+  );
+}
+
+const toolKinds = ["reminder", "delegation", "relay"] as const;
+const toolSchema = z.strictObject({
+  content: z.string().min(1).max(4000),
+  dueAt: z.number().int().nonnegative().optional(),
+  target: z.string().optional(),
+  memoryId: z.string().optional(),
+});
+export const ticketDefinitions = toolKinds.map((kind) => ({
+  type: "function",
+  function: {
+    name: "create_" + kind,
+    description:
+      kind === "relay"
+        ? "仅按成员明确要求转告。memoryId 取自已查到的可转告事实，默认转告给同院另一位成员。"
+        : "按当前成员明确要求创建事项；dueAt 为毫秒时间戳。",
+    parameters: z.toJSONSchema(toolSchema),
+  },
+}));
+export function bindTicketTools(
+  db: SqlDriver,
+  clock: Clock,
+  creator: string,
+  current: string,
+  messageId: string,
+  afterSave: () => Promise<void>,
+) {
+  return toolKinds.map(
+    (kind) =>
+      [
+        "create_" + kind,
+        {
+          schema: toolSchema,
+          execute: async (raw: unknown) => {
+            const b = toolSchema.parse(raw);
+            if (kind !== "relay" && b.target && b.target !== current)
+              throw new DomainError("forbidden");
+            const peer =
+              kind === "relay" && !b.target
+                ? db.queryOne<{ id: string }>(
+                    "SELECT c.id FROM conversations c JOIN members m ON m.id=c.owner_member_id WHERE c.kind='dm' AND c.status='active' AND c.owner_member_id!=? AND m.left_at IS NULL",
+                    [creator],
+                  )?.id
+                : undefined;
+            if (kind === "relay" && !b.target && !peer)
+              throw new DomainError("invalid");
+            const result = createTicket(db, clock, creator, {
+              content:
+                kind === "relay"
+                  ? "仅将授权来源中的事实署名转告给对方。"
+                  : b.content,
+              dueAt: b.dueAt,
+              kind,
+              target: b.target ?? peer ?? current,
+              sources:
+                kind === "relay" && b.memoryId
+                  ? [{ type: "memory", id: b.memoryId }]
+                  : [{ type: "message", id: messageId, rev: 1 }],
+            });
+            await afterSave();
+            return result;
+          },
+        },
+      ] as const,
+  );
+}

@@ -19,3 +19,5 @@ export * from "./agent/turn-runner";
 export * from "./household/household-service";
 export * from "./world/behavior";
 export * from "./world/yard";
+export { refreshProfileCards } from "./memory/profile-cards";
+export { workflowSnapshot } from "./household/publication";

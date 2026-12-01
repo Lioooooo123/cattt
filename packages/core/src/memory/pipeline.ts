@@ -32,7 +32,7 @@ export function invalidate(
 ) {
   if (["trait", "preference", "episode", "boundary"].includes(m.kind)) {
     const scopes =
-      m.relay_policy === "shared"
+      m.kind === "boundary" || m.relay_policy === "shared"
         ? "1"
         : m.relay_policy === "attribute_only"
           ? "scope_key LIKE 'dm:%'"

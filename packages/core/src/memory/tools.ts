@@ -7,8 +7,7 @@ import {
 } from "../context/visibility";
 import type { View } from "../types";
 import { ftsQuery } from "./tokenizer";
-import { blocked, boundaries, recall } from "./recall";
-import { visibleMemories } from "../storage/memories";
+import { blocked, effectiveBoundaries, recall } from "./recall";
 import type { Clock } from "../ids";
 export function archaeology(
   db: SqlDriver,
@@ -17,7 +16,7 @@ export function archaeology(
   utterance = "",
 ) {
   function allowed(rows: { id: string; content: string }[]) {
-    const topics = boundaries(visibleMemories(db, v, clock.now()));
+    const topics = effectiveBoundaries(db, v, clock.now());
     return rows.filter((r) => !blocked(r.content, topics, utterance));
   }
   return {

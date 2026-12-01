@@ -57,6 +57,23 @@ export function saveDiary(
         now,
       ],
     );
+    const authorized = db.queryOne<{ rev: number }>(
+      "SELECT rev FROM diaries WHERE id=? AND cat_allowed=1 AND deleted_at IS NULL",
+      [id],
+    );
+    if (authorized) {
+      const source = { type: "diary", id, rev: authorized.rev };
+      db.exec(
+        "INSERT OR IGNORE INTO scheduled_jobs VALUES(?,'extract_debounce',?,?,'pending',?,?)",
+        [
+          `diary:${id}:rev:${source.rev}`,
+          now,
+          JSON.stringify({ sources: [source] }),
+          now,
+          now,
+        ],
+      );
+    }
     appendEvent(db, now, "diary", id, owner);
     return id;
   });

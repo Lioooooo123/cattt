@@ -5,7 +5,12 @@ import type { Clock } from "../ids";
 import { DomainError, type SourceRef, type View } from "../types";
 import { diaryGate, conversationGate, memoryGate } from "../context/visibility";
 import { visibleMemories } from "../storage/memories";
-import { blocked, boundaries } from "../memory/recall";
+import {
+  blocked,
+  boundaries,
+  effectiveBoundaries,
+  recall,
+} from "../memory/recall";
 import { isConfidential } from "../memory/pipeline";
 import { insertMessage } from "../storage/messages";
 import { publishCatDiary } from "../storage/cat-diaries";
@@ -161,4 +166,87 @@ export function submitWorkflowReport(
     appendEvent(db, now, "ticket", run.ticket_id, t.creator_member_id);
     return published;
   });
+}
+
+// Persist the exact evidence used by a workflow so publication checks it again.
+export function workflowSnapshot(
+  db: SqlDriver,
+  clock: Clock,
+  runId: string,
+  diaryDate?: string,
+) {
+  const t = db.queryOne<
+    Ticket & { id: string; owner_member_id: string | null }
+  >(
+    "SELECT t.*,c.owner_member_id FROM ticket_runs r JOIN tickets t ON r.ticket_id=t.id JOIN conversations c ON c.id=t.target_conversation_id AND c.status='active' JOIN members m ON m.id=t.creator_member_id AND m.left_at IS NULL WHERE r.run_id=? AND r.status='dispatched' AND t.status='running'",
+    [runId],
+  );
+  if (!t) return null;
+  const view: View = {
+    scope: t.owner_member_id ? "dm" : "group",
+    viewerMemberId: t.owner_member_id ?? t.creator_member_id,
+  };
+  const spec = JSON.parse(t.spec_json);
+  let refs: SourceRef[] = JSON.parse(t.source_refs_json);
+  const now = clock.now();
+  if (diaryDate && !refs.length) {
+    const from = Date.parse(diaryDate + "T00:00:00Z");
+    const group = conversationGate(view),
+      memory = memoryGate(view, now);
+    refs = [
+      ...db.query<SourceRef>(
+        "SELECT 'message' type,m.id,1 rev FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.id=? AND " +
+          group.sql +
+          " AND sender_kind='member' AND m.status='done' AND m.created_at>=? AND m.created_at<? ORDER BY m.created_at DESC LIMIT 24",
+        [t.target_conversation_id, ...group.args, from, from + 86400000],
+      ),
+      ...db.query<SourceRef>(
+        "SELECT 'memory' type,m.id,m.updated_at rev FROM memories m WHERE " +
+          memory.sql +
+          " AND m.updated_at>=? AND m.updated_at<? ORDER BY m.updated_at DESC LIMIT 24",
+        [...memory.args, from, from + 86400000],
+      ),
+    ];
+    const topics = effectiveBoundaries(db, view, now);
+    refs = refs.filter((ref) => {
+      const source = readSource(db, view, ref, now, false);
+      return !!source && !blocked(source.content, topics);
+    });
+    t.source_refs_json = JSON.stringify(refs);
+    db.exec("UPDATE tickets SET source_refs_json=? WHERE id=?", [
+      t.source_refs_json,
+      t.id,
+    ]);
+  }
+  if (t.kind === "delegation" && !diaryDate && !refs.length) {
+    refs = recall(db, view, now, String(spec.content ?? ""), "", 6).map(
+      (m) => ({ type: "memory", id: m.id, rev: m.updated_at }),
+    );
+    t.source_refs_json = JSON.stringify(refs);
+    db.exec("UPDATE tickets SET source_refs_json=? WHERE id=?", [
+      t.source_refs_json,
+      t.id,
+    ]);
+  }
+  if (
+    !publicationAllowed(
+      db,
+      t,
+      view,
+      now,
+      { content: spec.content ?? "今天", diaryDate },
+      3,
+    )
+  )
+    return null;
+  return {
+    kind: t.kind,
+    instruction: String(spec.content ?? ""),
+    facts: refs.map((ref) =>
+      readSource(db, view, ref, now, t.kind === "relay")!.content.slice(
+        0,
+        1000,
+      ),
+    ),
+  };
 }

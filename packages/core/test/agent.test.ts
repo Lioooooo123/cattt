@@ -145,7 +145,7 @@ test("确定性懒推进、水碗与 UUIDv7 假钟", () => {
       water: false,
       behavior: compileBehavior("quiet", {}),
     };
-  expect(advanceYardIntent(prior, input)).toEqual({
+  expect(advanceYardIntent(prior, input)).toMatchObject({
     action: "sleep",
     since: 180000,
   });

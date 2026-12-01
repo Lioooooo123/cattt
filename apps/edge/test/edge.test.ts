@@ -444,3 +444,263 @@ it("消息防抖经 Alarm 派发抽取 Workflow 并排定到期回收", async ()
     await runInDurableObject(h.stub, (_, s) => s.storage.getAlarm()),
   ).toBeGreaterThan(Date.now());
 });
+it("小院六地点、设备、预设探针、用量与事项隔离", async () => {
+  const h = await home(),
+    token = h.a.accessToken;
+  for (const location of ["house", "tree", "bed", "grass", "pond", "fence"]) {
+    expect(
+      await json(api("yard/action", token, { type: "invite_seat", location })),
+    ).toMatchObject({ location, companionSeat: { memberId: h.a.userId } });
+  }
+  expect(
+    await json(api("yard/action", token, { type: "pour_water" })),
+  ).toMatchObject({ waterLevel: 1 });
+  expect(await json(api("yard/action", token, { type: "pet" }))).toMatchObject({
+    mood: "happy",
+  });
+  expect(
+    await json(
+      api("yard/action", token, { type: "set_weather", weather: "rain" }),
+    ),
+  ).toMatchObject({ weather: "rain" });
+  expect(await json(api("yard", token))).toMatchObject({
+    intent: { weather: "rain" },
+    members: [],
+  });
+  expect(
+    await json(
+      api("byok", token, { provider: "openai", key, verify: true }, "PUT"),
+    ),
+  ).toMatchObject({ verified: true });
+  expect(await json(api("usage?days=30", token))).toHaveProperty(
+    "remainingBackgroundTokens",
+  );
+  await json(
+    api(
+      "devices/push-token",
+      token,
+      { apnsToken: "a".repeat(64), environment: "sandbox" },
+      "PUT",
+    ),
+  );
+  expect(
+    await env.DB.prepare(
+      "SELECT user_id FROM device_push_tokens WHERE user_id=?",
+    )
+      .bind(h.a.userId)
+      .first("user_id"),
+  ).toBe(h.a.userId);
+  await json(api("devices/push-token", token, undefined, "DELETE"));
+  const ticket = await json<{ id: string }>(
+    api("tickets", token, {
+      kind: "reminder",
+      target: h.dm,
+      content: "喝水",
+      dueAt: Date.now() + 60000,
+    }),
+  );
+  expect(await json(api("tickets", h.b.accessToken))).toEqual([]);
+  await json(api("tickets/" + ticket.id + "/cancel", token, {}));
+  expect(await json(api("tickets", token))).toMatchObject([
+    { status: "cancelled" },
+  ]);
+});
+it("授权日记抽取、画像刷新与撤回修订复核", async () => {
+  const h = await home(),
+    token = h.a.accessToken;
+  await json(api("byok", token, config, "PUT"));
+  const diary = { date: "2026-12-02", content: "我在赶上线", catAllowed: true };
+  const { id } = await json<{ id: string }>(
+    api("diaries", token, diary, "PUT"),
+  );
+  await runDurableObjectAlarm(h.stub);
+  await expect
+    .poll(
+      () =>
+        runInDurableObject(
+          h.stub,
+          (_, s) =>
+            s.storage.sql
+              .exec("SELECT scope_key FROM profile_cards WHERE dirty=0")
+              .toArray().length,
+        ),
+      { timeout: 10000 },
+    )
+    .toBe(3);
+  expect(
+    await runInDurableObject(
+      h.stub,
+      (_, s) =>
+        s.storage.sql
+          .exec(
+            "SELECT id FROM memories WHERE source_entity_id=? AND status='active'",
+            id,
+          )
+          .toArray().length,
+    ),
+  ).toBe(1);
+  await json(api("diaries", token, { ...diary, id, catAllowed: false }, "PUT"));
+  await h.stub.extractSource({ type: "diary", id, rev: 1 });
+  expect(
+    await runInDurableObject(h.stub, (_, s) =>
+      s.storage.sql
+        .exec(
+          "SELECT id FROM memories WHERE source_entity_id=? AND status='active'",
+          id,
+        )
+        .toArray(),
+    ),
+  ).toEqual([]);
+});
+it("托付模型请求补充后按成员权限续跑", async () => {
+  const h = await home(),
+    token = h.a.accessToken;
+  await json(api("byok", token, config, "PUT"));
+  const { id } = await json<{ id: string }>(
+    api("tickets", token, {
+      kind: "delegation",
+      target: h.dm,
+      content: "帮我想想明天做什么",
+    }),
+  );
+  await runDurableObjectAlarm(h.stub);
+  async function status() {
+    return (await json<{ status: string }[]>(api("tickets", token)))[0]?.status;
+  }
+  await expect.poll(status, { timeout: 10000 }).toBe("waiting_input");
+  expect(
+    (
+      await api("tickets/" + id + "/supplement", h.b.accessToken, {
+        content: "公园",
+      })
+    ).status,
+  ).toBe(403);
+  await json(api("tickets/" + id + "/supplement", token, { content: "公园" }));
+  await expect.poll(status, { timeout: 10000 }).toBe("published");
+});
+it("离线群聊通知携带有效 ES256 签名，APNs 410 清理设备", async () => {
+  const h = await home();
+  await json(
+    api(
+      "devices/push-token",
+      h.b.accessToken,
+      { apnsToken: "b".repeat(64), environment: "sandbox" },
+      "PUT",
+    ),
+  );
+  await json(
+    api("conversations/" + h.group + "/messages", h.a.accessToken, {
+      content: "私有标记",
+      client_op_id: "push",
+    }),
+  );
+  await expect
+    .poll(() =>
+      env.DB.prepare(
+        "SELECT apns_token FROM device_push_tokens WHERE user_id=?",
+      )
+        .bind(h.b.userId)
+        .first(),
+    )
+    .toBeNull();
+});
+it("到期提醒发送固定 alert，BadDeviceToken 清理且探针失败脱敏", async () => {
+  const h = await home(),
+    token = h.a.accessToken;
+  await json(
+    api(
+      "devices/push-token",
+      token,
+      { apnsToken: "c".repeat(64), environment: "production" },
+      "PUT",
+    ),
+  );
+  await json(
+    api("tickets", token, {
+      kind: "reminder",
+      target: h.dm,
+      content: "仅限单聊原文",
+      dueAt: Date.now(),
+    }),
+  );
+  await runDurableObjectAlarm(h.stub);
+  await expect
+    .poll(
+      () =>
+        env.DB.prepare("SELECT user_id FROM device_push_tokens WHERE user_id=?")
+          .bind(h.a.userId)
+          .first(),
+      { timeout: 10000 },
+    )
+    .toBeNull();
+  const res = await api(
+    "byok",
+    token,
+    { ...config, verify: true, baseUrl: "https://model.example.com/401" },
+    "PUT",
+  );
+  expect(await res.json()).toEqual({ error: "byok_unauthorized" });
+  expect(await json(api("byok", token))).toBeNull();
+});
+it("猫日记时间轮从共享事实生成、发布、续排并结算 Fast 用量", async () => {
+  const h = await home(),
+    token = h.a.accessToken;
+  await json(api("byok", token, config, "PUT"));
+  await runInDurableObject(h.stub, (_, s) => {
+    s.storage.sql.exec(
+      "UPDATE scheduled_jobs SET run_at=1 WHERE kind='daily_cat_diary'",
+    );
+  });
+  await runDurableObjectAlarm(h.stub);
+  await expect
+    .poll(
+      () =>
+        runInDurableObject(h.stub, (_, s) =>
+          s.storage.sql.exec("SELECT summary FROM cat_diaries").toArray(),
+        ),
+      { timeout: 10000 },
+    )
+    .toEqual([{ summary: "今天和大家一起看了薄荷。" }]);
+  const bill = await json<{
+    rows: {
+      category: string;
+      prompt_tokens: number;
+      completion_tokens: number;
+    }[];
+  }>(api("usage?days=1", token));
+  expect(bill.rows).toContainEqual(
+    expect.objectContaining({
+      category: "cat_diary",
+      prompt_tokens: 8,
+      completion_tokens: 4,
+    }),
+  );
+  expect(
+    await runInDurableObject(
+      h.stub,
+      (_, s) =>
+        s.storage.sql
+          .exec(
+            "SELECT count(*) n FROM scheduled_jobs WHERE status='pending' AND kind='daily_cat_diary'",
+          )
+          .one().n,
+    ),
+  ).toBe(1);
+});
+it("聊天工具从当前成员和会话建约定并重排 Alarm", async () => {
+  const h = await home(),
+    token = h.a.accessToken;
+  await json(api("byok", token, config, "PUT"));
+  await json(
+    api("conversations/" + h.dm + "/messages", token, {
+      client_op_id: "tool-reminder",
+      content: "请替我建提醒喝水",
+    }),
+  );
+  await expect
+    .poll(() => json(api("tickets", token)), { timeout: 10000 })
+    .toMatchObject([{ kind: "reminder", target_conversation_id: h.dm }]);
+  expect(
+    await runInDurableObject(h.stub, (_, s) => s.storage.getAlarm()),
+  ).toBeGreaterThan(0);
+});

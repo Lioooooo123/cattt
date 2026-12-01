@@ -33,6 +33,7 @@ final class AppStore: ObservableObject {
     let world = WorldEngine()
     var worldBridge: WorldBridge?
     var v2World: V2WorldBridge?
+    var cloudV3: CloudV3Bridge?
     @Published var viewedIndex = 0
     @Published private(set) var reaction: String?
     @Published private(set) var camera = WorldCamera()

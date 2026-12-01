@@ -93,10 +93,35 @@ import Foundation
     try await updateSnapshot()
     changed?()
   }
-  public func disconnect(leaving: Bool = false) async throws {
+  public func loadOlderMessages(in conversationId: String, limit: Int = 50) async throws -> Int {
+    guard signedIn, !transitioning else { throw CloudError.unauthorized }
+    let rows = snapshot?.rows["message"] ?? [:]
+    let oldest = rows.compactMap { id, row -> (Int, String)? in
+      guard row["conversation_id"] == .string(conversationId),
+        case .int(let createdAt) = row["created_at"]
+      else { return nil }
+      return (createdAt, id)
+    }.min { ($0.0, $0.1) < ($1.0, $1.1) }
+    guard let beforeId = oldest?.1 else { return 0 }
+    let count = try await sync.loadOlderMessages(
+      in: conversationId, before: beforeId, limit: limit)
+    if count > 0 {
+      try await updateSnapshot()
+      changed?()
+    }
+    return count
+  }
+  public func disconnect(leaving: Bool = false, discardUnsynced: Bool = false) async throws {
     guard !transitioning else { throw CloudError.conflict }
     transitioning = true
     defer { transitioning = false }
+    if !leaving && !discardUnsynced {
+      let pendingBefore = try await store.pendingOps()
+      if !pendingBefore.isEmpty {
+        try? await sync.synchronize()
+        if !(try await store.pendingOps().isEmpty) { throw CloudError.unsyncedChanges }
+      }
+    }
     epoch = UUID()
     await realtime.stop()
     await sync.stop()
@@ -105,7 +130,10 @@ import Foundation
       try await api.auth.clear()
     } else {
       do { try await api.auth.logout() } catch {
-        try await clearLocal()
+        let canClear = discardUnsynced ? true : (try await store.pendingOps().isEmpty)
+        if canClear {
+          try await clearLocal()
+        }
         throw error
       }
     }

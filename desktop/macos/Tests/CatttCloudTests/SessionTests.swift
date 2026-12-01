@@ -53,7 +53,20 @@ extension SessionTests {
       XCTAssertTrue(String(decoding: personal, as: UTF8.self).contains("member"))
       try await controller.session.store.enqueuePendingOp(
         .message(conversation: "dm", content: "私聊"))
-      try await controller.disconnect(leaving: leaving)
+      if leaving {
+        try await controller.disconnect(leaving: true)
+      } else {
+        do {
+          try await controller.disconnect(leaving: false)
+          XCTFail("Expected unsyncedChanges")
+        } catch let error as CloudError {
+          XCTAssertEqual(error, .unsyncedChanges)
+        }
+        XCTAssertTrue(controller.signedIn)
+        let kept = try await controller.session.store.pendingOps()
+        XCTAssertEqual(kept.count, 1)
+        try await controller.disconnect(leaving: false, discardUnsynced: true)
+      }
       XCTAssertFalse(controller.signedIn)
       XCTAssertNil(tokens.read())
       XCTAssertEqual(controller.inviteCode, "")

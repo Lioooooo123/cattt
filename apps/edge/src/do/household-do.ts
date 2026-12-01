@@ -171,6 +171,7 @@ export class HouseholdDO extends DurableObject<Env> {
             .int()
             .positive()
             .parse(c.req.query("limit") ?? 50),
+          c.req.query("before") || undefined,
         ),
       ),
     );

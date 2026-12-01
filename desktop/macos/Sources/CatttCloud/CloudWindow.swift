@@ -14,6 +14,7 @@ import SwiftUI
   @State private var conversation = ""
   @State private var code = ""
   @State private var notice = ""
+  @State private var confirmDiscardLogout = false
   @State private var busy = false
   public init(controller: CloudSessionController, deviceId: String) {
     self.controller = controller
@@ -40,6 +41,14 @@ import SwiftUI
               Text("选择会话").tag("")
               ForEach(rooms.keys.sorted(), id: \.self) { id in
                 Text(rooms[id]?["kind"] == .string("group") ? "我们仨" : "我和团子").tag(id)
+              }
+            }
+            if !conversation.isEmpty {
+              Button("加载更早消息") {
+                perform {
+                  let count = try await controller.loadOlderMessages(in: conversation)
+                  if count == 0 { notice = "已经是最早的聊天记录了。" }
+                }
               }
             }
             ForEach(messages, id: \.id) { message in
@@ -80,7 +89,25 @@ import SwiftUI
           }.disabled(key.isEmpty)
           if let mask = controller.keyMask { Text(mask) }
         }
-        Button("退出登录") { perform { try await controller.disconnect() } }
+        Button("退出登录") {
+          perform {
+            do {
+              try await controller.disconnect()
+              confirmDiscardLogout = false
+            } catch CloudError.unsyncedChanges {
+              confirmDiscardLogout = true
+              notice = "还有未同步的消息或日记，联网后可重试，或确认放弃本地草稿并退出。"
+            }
+          }
+        }
+        if confirmDiscardLogout {
+          Button("确认放弃未同步内容并退出", role: .destructive) {
+            perform {
+              try await controller.disconnect(discardUnsynced: true)
+              confirmDiscardLogout = false
+            }
+          }
+        }
       } else {
         Section("登录小院") {
           SecureField("邮箱验证凭证", text: $emailToken)

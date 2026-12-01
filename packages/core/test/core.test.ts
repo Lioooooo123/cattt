@@ -91,3 +91,24 @@ test("小院状态更新与同步事件原子写入，加速任务取最早到�
   expect(h.reconcileNextAlarmAt()).toBe(1000);
   db.close();
 });
+
+test("listMessages 支持 beforeMessageId 向前分页获取超过 50 条的旧历史", () => {
+  const { db, h } = fixture();
+  const dm = db.queryOne<{ id: string }>(
+    "SELECT id FROM conversations WHERE owner_member_id='A'",
+  )!.id;
+  const userIds: string[] = [];
+  for (let i = 1; i <= 55; i++) {
+    const r = h.send("A", dm, `page-${i}`, `消息-${i}`);
+    h.finish(r.turnId, "done", `回复-${i}`);
+    userIds.push(r.userMessage.id);
+  }
+  const latest = h.listMessages("A", dm, 50);
+  expect(latest.length).toBe(50);
+  const older = h.listMessages("A", dm, 50, latest[0]!.id);
+  expect(older.length).toBe(50);
+  const oldest = h.listMessages("A", dm, 50, older[0]!.id);
+  expect(oldest.length).toBe(10);
+  expect(oldest[0]!.id).toBe(userIds[0]!);
+  db.close();
+});

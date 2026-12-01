@@ -52,10 +52,10 @@ public struct CloudAPIClient {
   public func sync(after seq: Int) async throws -> [SyncEvent] {
     try await call("GET", "sync", query: [.init(name: "after_seq", value: String(seq))])
   }
-  public func messages(in id: String, limit: Int = 50) async throws -> [Row] {
-    try await call(
-      "GET", "conversations/\(component(id))/messages",
-      query: [.init(name: "limit", value: String(limit))])
+  public func messages(in id: String, limit: Int = 50, before: String? = nil) async throws -> [Row] {
+    var query = [URLQueryItem(name: "limit", value: String(limit))]
+    if let before, !before.isEmpty { query.append(.init(name: "before", value: before)) }
+    return try await call("GET", "conversations/\(component(id))/messages", query: query)
   }
   public func send(in id: String, content: String, clientOpId: String) async throws -> SentMessage {
     try await call(

@@ -405,12 +405,31 @@ export class HouseholdService {
       gate.args,
     );
   }
-  listMessages(viewerMemberId: string, conversationId: string, limit = 50) {
+  listMessages(
+    viewerMemberId: string,
+    conversationId: string,
+    limit = 50,
+    beforeMessageId?: string,
+  ) {
     conversation(this.db, viewerMemberId, conversationId);
+    const capped = Math.min(200, Math.max(1, limit));
+    if (beforeMessageId) {
+      const anchor = this.db.queryOne<{ rowid: number }>(
+        "SELECT rowid FROM messages WHERE id=? AND conversation_id=?",
+        [beforeMessageId, conversationId],
+      );
+      if (!anchor) return [];
+      return this.db
+        .query<Message>(
+          "SELECT * FROM messages WHERE conversation_id=? AND rowid < ? ORDER BY rowid DESC LIMIT ?",
+          [conversationId, anchor.rowid, capped],
+        )
+        .reverse();
+    }
     return this.db
       .query<Message>(
         "SELECT * FROM messages WHERE conversation_id=? ORDER BY rowid DESC LIMIT ?",
-        [conversationId, Math.min(200, Math.max(1, limit))],
+        [conversationId, capped],
       )
       .reverse();
   }

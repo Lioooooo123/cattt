@@ -9,6 +9,7 @@ struct BackendConfig: Equatable {
         case mock
         case local
         case paired
+        case cloudV3
     }
 
     var mode: Mode
@@ -32,7 +33,7 @@ struct BackendConfig: Equatable {
         #if DEBUG
         let defaults = UserDefaults.standard
         let mode = Mode(rawValue: defaults.string(forKey: "backendMode") ?? "") ?? .mock
-        if mode == .local {
+        if mode == .local || mode == .cloudV3 {
             return BackendConfig(mode: mode, baseURL: defaults.string(forKey: "backendURL").flatMap(URL.init(string:)) ?? localURL,
                                  token: defaults.string(forKey: "backendToken") ?? "")
         }

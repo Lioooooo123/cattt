@@ -60,6 +60,13 @@ public actor SyncEngine {
       try await store.applySyncEvents(events)
     }
   }
+  public func loadOlderMessages(in conversationId: String, before messageId: String, limit: Int = 50)
+    async throws -> Int
+  {
+    let older = try await api.messages(in: conversationId, limit: limit, before: messageId)
+    if !older.isEmpty { try await store.upsertMessages(older) }
+    return older.count
+  }
   public func stop() async {
     flight?.cancel()
     _ = await flight?.result

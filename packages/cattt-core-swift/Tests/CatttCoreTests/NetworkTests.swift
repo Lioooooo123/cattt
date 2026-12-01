@@ -260,4 +260,82 @@ final class NetworkTests: XCTestCase {
       } catch { XCTAssertEqual(error as? CloudError, code) }
     }
   }
+  func testLoadOlderMessagesPaginationAndDisconnectUnsyncedGuard() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [MockHTTP.self]
+    let tokens = InMemoryTokenStore()
+    tokens.write(Tokens(accessToken: "a", refreshToken: "r", userId: "u"))
+    let session = try await MainActor.run {
+      try CloudSession(
+        baseURL: URL(string: "https://example.org")!,
+        path: dir.appendingPathComponent("cloud.sqlite").path,
+        tokens: tokens,
+        session: URLSession(configuration: config))
+    }
+    var seenBefore: String?
+    MockHTTP.route = { request in
+      switch request.url!.path {
+      case "/api/bootstrap":
+        return (
+          200,
+          #"{"latestSeq":10,"members":[],"conversations":[{"id":"c","kind":"group"}],"diaries":[],"catDiaries":[],"soul":[],"snapshots":[]}"#
+        )
+      case "/api/conversations/c/messages":
+        let components = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)
+        let before = components?.queryItems?.first(where: { $0.name == "before" })?.value
+        if let before {
+          seenBefore = before
+          return (
+            200,
+            #"[{"id":"m0","conversation_id":"c","content":"更早的消息","created_at":1}]"#
+          )
+        }
+        return (
+          200,
+          #"[{"id":"m1","conversation_id":"c","content":"最近的消息","created_at":2}]"#
+        )
+      case "/api/sync": return (200, "[]")
+      case "/api/yard":
+        return (
+          200,
+          #"{"intent":{"action":"watch","since":1,"location":"house","activity":"watch","mood":"calm","waterLevel":0,"companionSeat":null,"weather":"sunny"},"members":["u"]}"#
+        )
+      default: throw CloudError.invalid
+      }
+    }
+    try await session.refresh()
+    let loaded = try await session.loadOlderMessages(in: "c")
+    XCTAssertEqual(loaded, 1)
+    XCTAssertEqual(seenBefore, "m1")
+    let snap = await MainActor.run { session.snapshot }
+    XCTAssertEqual(snap?.rows["message"]?["m0"]?["content"], JSONValue.string("更早的消息"))
+
+    // 模拟离线写入滞留队列，登出时必须拦截并保留 pending_ops
+    try await session.store.enqueuePendingOp(
+      .message(conversation: "c", content: "未发送的草稿"), clientOpId: "unsent-1")
+    MockHTTP.route = { request in
+      if request.url!.path == "/api/auth/logout" { return (200, #"{"ok":true}"#) }
+      throw URLError(.notConnectedToInternet)
+    }
+    do {
+      try await session.disconnect()
+      XCTFail("Expected unsyncedChanges guard")
+    } catch let error as CloudError {
+      XCTAssertEqual(error, .unsyncedChanges)
+    }
+    let preserved = try await session.store.pendingOps()
+    XCTAssertEqual(preserved.map { $0.clientOpId }, ["unsent-1"])
+    let stillSignedIn = await MainActor.run { session.signedIn }
+    XCTAssertTrue(stillSignedIn)
+
+    // 显式确认放弃后才清理退出
+    try await session.disconnect(discardUnsynced: true)
+    let afterDiscard = try await session.store.pendingOps()
+    XCTAssertTrue(afterDiscard.isEmpty)
+    let signedInAfter = await MainActor.run { session.signedIn }
+    XCTAssertFalse(signedInAfter)
+  }
 }

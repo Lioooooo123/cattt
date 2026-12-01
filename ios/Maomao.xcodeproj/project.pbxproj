@@ -124,6 +124,7 @@ F9ED12D6A310816950B29790 = {isa = PBXBuildFile; fileRef = 07049CDF8D65F36BBC6E84
 		40B96C9A05764DEF44B0CF44 /* WorldMood.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44900FFDCD4703A937FB65C6 /* WorldMood.swift */; };
 		BB70BED2CFC2E6782E6842F5 /* WorldScene.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D814ABAF82C26409760529A /* WorldScene.swift */; };
 		0C1ECDCEDEB542D545885C18 /* YardIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D57A292AABD4DAF2D71D945 /* YardIntent.swift */; };
+		EFD94402890EAC6F4B38DE38 /* AppStore+CloudV3.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89BCA4F7F5687B6D05A25C0F /* AppStore+CloudV3.swift */; };
 		EAD4C2B50E627271E0108D17 /* AppStore+Conditions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 185A992792D2714773D46886 /* AppStore+Conditions.swift */; };
 		FDD9F4984F612A61A35B7DE9 /* AppStore+Creation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CE10C15ADECFD1FD0B75D79 /* AppStore+Creation.swift */; };
 		2FA520B029AF8F3DD003C5C2 /* AppStore+Diary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98A2DD6583891A61E750451F /* AppStore+Diary.swift */; };
@@ -312,6 +313,7 @@ F88522A3C6ACE447B66B5D7B = {isa = PBXFileReference; lastKnownFileType = sourceco
 		44900FFDCD4703A937FB65C6 /* WorldMood.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorldMood.swift; sourceTree = "<group>"; };
 		0D814ABAF82C26409760529A /* WorldScene.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorldScene.swift; sourceTree = "<group>"; };
 		1D57A292AABD4DAF2D71D945 /* YardIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YardIntent.swift; sourceTree = "<group>"; };
+		89BCA4F7F5687B6D05A25C0F /* AppStore+CloudV3.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppStore+CloudV3.swift"; sourceTree = "<group>"; };
 		185A992792D2714773D46886 /* AppStore+Conditions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppStore+Conditions.swift"; sourceTree = "<group>"; };
 		0CE10C15ADECFD1FD0B75D79 /* AppStore+Creation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppStore+Creation.swift"; sourceTree = "<group>"; };
 		98A2DD6583891A61E750451F /* AppStore+Diary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppStore+Diary.swift"; sourceTree = "<group>"; };
@@ -712,6 +714,7 @@ F88522A3C6ACE447B66B5D7B,
 		58028F200655078E589966B9 /* Store */ = {
 			isa = PBXGroup;
 			children = (
+				89BCA4F7F5687B6D05A25C0F /* AppStore+CloudV3.swift */,
 				185A992792D2714773D46886 /* AppStore+Conditions.swift */,
 				0CE10C15ADECFD1FD0B75D79 /* AppStore+Creation.swift */,
 				98A2DD6583891A61E750451F /* AppStore+Diary.swift */,
@@ -994,6 +997,7 @@ DFEE19449146DDDB4DD78AD1,
 				40B96C9A05764DEF44B0CF44 /* WorldMood.swift in Sources */,
 				BB70BED2CFC2E6782E6842F5 /* WorldScene.swift in Sources */,
 				0C1ECDCEDEB542D545885C18 /* YardIntent.swift in Sources */,
+				EFD94402890EAC6F4B38DE38 /* AppStore+CloudV3.swift in Sources */,
 				EAD4C2B50E627271E0108D17 /* AppStore+Conditions.swift in Sources */,
 				FDD9F4984F612A61A35B7DE9 /* AppStore+Creation.swift in Sources */,
 				2FA520B029AF8F3DD003C5C2 /* AppStore+Diary.swift in Sources */,

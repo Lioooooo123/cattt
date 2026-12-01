@@ -5,7 +5,7 @@ import Foundation
 @MainActor final class CloudV3Bridge {
   let session: CloudSession
   private weak var yard: YardWebController?
-  init(baseURL: URL, databaseURL: URL, yard: YardWebController, slot: @escaping () -> String) throws
+  init(baseURL: URL, databaseURL: URL, yard: YardWebController?, slot: @escaping () -> String) throws
   {
     self.yard = yard
     session = try CloudSession(
@@ -25,6 +25,9 @@ import Foundation
     try await session.loadCached()
     try await session.connect()
   }
+  func loadOlderMessages(conversation: String, limit: Int = 50) async throws -> Int {
+    try await session.loadOlderMessages(in: conversation, limit: limit)
+  }
   func sendMessage(_ content: String, conversation: String, clientOpId: String) async throws {
     try await session.enqueue(
       .message(conversation: conversation, content: content), clientOpId: clientOpId)
@@ -35,8 +38,8 @@ import Foundation
     try await session.enqueue(
       .diary(id: id, date: date, content: content, catAllowed: catAllowed), clientOpId: clientOpId)
   }
-  func disconnect(leaving: Bool) async throws {
+  func disconnect(leaving: Bool, discardUnsynced: Bool = false) async throws {
     defer { if !session.signedIn { yard?.sharedWorld = nil } }
-    try await session.disconnect(leaving: leaving)
+    try await session.disconnect(leaving: leaving, discardUnsynced: discardUnsynced)
   }
 }

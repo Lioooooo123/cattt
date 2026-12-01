@@ -50,7 +50,10 @@ import SwiftUI
   public func exportPersonal() async throws -> Data {
     try await JSONEncoder().encode(session.api.exportPersonal())
   }
-  public func disconnect(leaving: Bool = false) async throws {
+  public func loadOlderMessages(in conversationId: String, limit: Int = 50) async throws -> Int {
+    try await session.loadOlderMessages(in: conversationId, limit: limit)
+  }
+  public func disconnect(leaving: Bool = false, discardUnsynced: Bool = false) async throws {
     defer {
       if !signedIn {
         inviteCode = ""
@@ -58,6 +61,6 @@ import SwiftUI
         usage = nil
       }
     }
-    try await session.disconnect(leaving: leaving)
+    try await session.disconnect(leaving: leaving, discardUnsynced: discardUnsynced)
   }
 }

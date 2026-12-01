@@ -113,6 +113,14 @@ public actor LocalStore {
       try setCursor(b.latestSeq)
     }
   }
+  public func upsertMessages(_ messages: [Row]) throws {
+    try database.transaction {
+      for row in messages {
+        guard case .string(let id) = row["id"] else { throw CloudError.invalid }
+        try put("message", id, row)
+      }
+    }
+  }
   public func applySyncEvents(_ events: [SyncEvent]) throws {
     try database.transaction {
       var seq = try cursor() ?? 0

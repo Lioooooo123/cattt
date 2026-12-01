@@ -2,7 +2,7 @@ import Foundation
 
 public enum CloudError: String, Error, Codable {
   case unauthorized, forbidden, conflict, capacity, invalid, model_error, byok_unauthorized,
-    byok_quota_exceeded, model_rate_limited
+    byok_quota_exceeded, model_rate_limited, unsyncedChanges
   case server = "internal"
 }
 public enum ByokProviderPreset: String, Codable, CaseIterable {

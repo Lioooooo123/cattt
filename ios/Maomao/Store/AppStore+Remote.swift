@@ -94,6 +94,10 @@ extension AppStore {
         isWaiting = false
         isStreaming = false
         backend.mode = mode
+        if mode != .cloudV3, let activeCloud = cloudV3 {
+            cloudV3 = nil
+            Task { await activeCloud.session.realtime.stop() }
+        }
         if mode == .mock {
             worldBridge?.stop(); worldBridge = nil
             messages = SeedData.messages
@@ -122,6 +126,10 @@ extension AppStore {
         let remoteGeneration = remoteChatGeneration
         let client = api
         worldBridge?.stop(); worldBridge = nil
+        if backend.mode == .cloudV3 {
+            connectCloudV3()
+            return
+        }
         guard v2Chat == nil, backend.isRemote else { return }
         guard !backend.token.isEmpty else {
             backendStatus = "还没填 token"

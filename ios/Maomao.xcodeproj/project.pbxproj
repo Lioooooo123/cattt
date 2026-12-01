@@ -23,6 +23,7 @@ F9ED12D6A310816950B29790 = {isa = PBXBuildFile; fileRef = 07049CDF8D65F36BBC6E84
 		E778BEAA207CC8A8B11361D2 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9740FBDFEAB1CBBE29CF2E18 /* RootView.swift */; };
 		8C110EF04255CC160596AE74 /* AgreementAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7DBB27A9DAAA00C7B0D0C80D /* AgreementAPI.swift */; };
 		A7F5C89CB20A407D76A9BD70 /* Backend.swift in Sources */ = {isa = PBXBuildFile; fileRef = C908A7DB0E92D34F9C84C967 /* Backend.swift */; };
+		0E5EC7387C9ADEAC0CEBA004 /* CloudV3Bridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD6854526950AAA23F0529FD /* CloudV3Bridge.swift */; };
 		FCBF015959BBE821BF743BAE /* DiaryAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CC762CBED63058C3B0D48D4 /* DiaryAPI.swift */; };
 		1F5C5750F2E12DC4BDEBE36D /* FollowupNotifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = 236FBBA23EDD12B2FA36044B /* FollowupNotifications.swift */; };
 		0CFF041A8D7525086B412B91 /* IdentityAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C16EEFEC4AD5ED490EA8FF2 /* IdentityAPI.swift */; };
@@ -210,6 +211,7 @@ F88522A3C6ACE447B66B5D7B = {isa = PBXFileReference; lastKnownFileType = sourceco
 		9740FBDFEAB1CBBE29CF2E18 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
 		7DBB27A9DAAA00C7B0D0C80D /* AgreementAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgreementAPI.swift; sourceTree = "<group>"; };
 		C908A7DB0E92D34F9C84C967 /* Backend.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Backend.swift; sourceTree = "<group>"; };
+		FD6854526950AAA23F0529FD /* CloudV3Bridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudV3Bridge.swift; sourceTree = "<group>"; };
 		3CC762CBED63058C3B0D48D4 /* DiaryAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiaryAPI.swift; sourceTree = "<group>"; };
 		236FBBA23EDD12B2FA36044B /* FollowupNotifications.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FollowupNotifications.swift; sourceTree = "<group>"; };
 		6C16EEFEC4AD5ED490EA8FF2 /* IdentityAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IdentityAPI.swift; sourceTree = "<group>"; };
@@ -383,6 +385,7 @@ F88522A3C6ACE447B66B5D7B = {isa = PBXFileReference; lastKnownFileType = sourceco
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+8954D5AFD51FF68FAA0DF06C,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -426,6 +429,14 @@ F88522A3C6ACE447B66B5D7B,
 			path = App;
 			sourceTree = "<group>";
 		};
+		762572DC02571FD691D6B1DA /* CloudV3 */ = {
+			isa = PBXGroup;
+			children = (
+				FD6854526950AAA23F0529FD /* CloudV3Bridge.swift */,
+			);
+			path = CloudV3;
+			sourceTree = "<group>";
+		};
 		C1B667110C6AA20246D6B25C /* V2 */ = {
 			isa = PBXGroup;
 			children = (
@@ -465,6 +476,7 @@ F88522A3C6ACE447B66B5D7B,
 		50B87C8A0011A61FC7E4E830 /* Backend */ = {
 			isa = PBXGroup;
 			children = (
+				762572DC02571FD691D6B1DA /* CloudV3 */,
 				C1B667110C6AA20246D6B25C /* V2 */,
 				7DBB27A9DAAA00C7B0D0C80D /* AgreementAPI.swift */,
 				C908A7DB0E92D34F9C84C967 /* Backend.swift */,
@@ -744,6 +756,7 @@ F88522A3C6ACE447B66B5D7B,
 DFEE19449146DDDB4DD78AD1 = {isa = PBXNativeTarget; name = MaomaoV2Tests; productName = MaomaoV2Tests; productReference = 858E33F033846B57054E0712; productType = "com.apple.product-type.bundle.unit-test"; buildConfigurationList = 85D93B48F2EB6F03F076265B; buildPhases = (8F11E0AE1293B031D2165BF2,); dependencies = (EBE8F3D6D5F03BFD34393319,); };
 		42AEFBAE01D2DFD981F7DA7D /* Maomao */ = {
 			isa = PBXNativeTarget;
+packageProductDependencies = (74155C636119494BC3168224,);
 			buildConfigurationList = EAF116FE40D68E4ABB26094B /* Build configuration list for PBXNativeTarget "Maomao" */;
 			buildPhases = (
 				F2AB5FB218DA8B84623F4557 /* Sources */,
@@ -761,10 +774,14 @@ DFEE19449146DDDB4DD78AD1 = {isa = PBXNativeTarget; name = MaomaoV2Tests; product
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
+5FDDB8E80AD14635A367701A = {isa = XCLocalSwiftPackageReference; relativePath = "../packages/cattt-core-swift"; };
+74155C636119494BC3168224 = {isa = XCSwiftPackageProductDependency; package = 5FDDB8E80AD14635A367701A; productName = CatttCore; };
+8954D5AFD51FF68FAA0DF06C = {isa = PBXBuildFile; productRef = 74155C636119494BC3168224; };
 
 /* Begin PBXProject section */
 		46F86FAA6BBF9AC94A7E4595 /* Project object */ = {
 			isa = PBXProject;
+packageReferences = (5FDDB8E80AD14635A367701A,);
 			attributes = {
 				BuildIndependentTargetsInParallel = 1;
 				LastSwiftUpdateCheck = 1600;
@@ -876,6 +893,7 @@ DFEE19449146DDDB4DD78AD1,
 				E778BEAA207CC8A8B11361D2 /* RootView.swift in Sources */,
 				8C110EF04255CC160596AE74 /* AgreementAPI.swift in Sources */,
 				A7F5C89CB20A407D76A9BD70 /* Backend.swift in Sources */,
+				0E5EC7387C9ADEAC0CEBA004 /* CloudV3Bridge.swift in Sources */,
 				FCBF015959BBE821BF743BAE /* DiaryAPI.swift in Sources */,
 				1F5C5750F2E12DC4BDEBE36D /* FollowupNotifications.swift in Sources */,
 				0CFF041A8D7525086B412B91 /* IdentityAPI.swift in Sources */,

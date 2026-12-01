@@ -122,6 +122,8 @@ jobs:
             outfile: resolve(process.env.RUNNER_TEMP, 'model-config-probe.mjs'),
           });
           NODE
+      - name: 跨端云端核心 SwiftPM 测试
+        run: swift test --package-path packages/cattt-core-swift
       - name: macOS 宿主 SwiftPM 测试
         env:
           CATTT_HYBRID_CHECK_RESOURCES: ${{ github.workspace }}/desktop/macos/build/Cattt.app/Contents/Resources

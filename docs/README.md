@@ -143,7 +143,7 @@
 
 | 文件 | 是什么 | 状态 |
 |---|---|---|
-| [方案/云端Actor与无向量记忆目标架构-方案-2026-12-02.md](方案/云端Actor与无向量记忆目标架构-方案-2026-12-02.md) | 面向外部情侣的 CF Workers + DO(SQLite) + Workflows 拓扑、完整单户/D1 Schema、无向量 L1/L2/L3 预分词 FTS5 记忆引擎、BYOK 信封加密、关系生命周期与 Phase 1–3 落地红线 | Phase 1 已合入 `main`（PR #66）；Phase 2 已完成本机与 `workerd` 验收（`feat/cloud-actor-v3-phase2`）；Phase 3 待实施 |
+| [方案/云端Actor与无向量记忆目标架构-方案-2026-12-02.md](方案/云端Actor与无向量记忆目标架构-方案-2026-12-02.md) | 面向外部情侣的 CF Workers + DO(SQLite) + Workflows 拓扑、完整单户/D1 Schema、无向量 L1/L2/L3 预分词 FTS5 记忆引擎、BYOK 信封加密、关系生命周期与 Phase 1–3 落地红线 | Phase 1（PR #66）与 Phase 2（PR #67）已合入 `main`；Phase 3（`CatttCore` 与双端接入，`feat/cloud-actor-v3-phase3`）已完成本机验收；线上联调与旧版退役待确认 |
 | [方案/情侣共享团子目标架构-方案-2026-11-22.md](方案/情侣共享团子目标架构-方案-2026-11-22.md) | 组件、领域、横切规则、数据复制与 peer 行为投递、API 草案、模块去留、R0–R9 和 Bun 打包证据 | 双 Mac 局域网复制与本机模型路线已被 2026-12-02 决策替代；原方案留作 R9.8 历史参考 |
 | [../desktop/macos/README.md](../desktop/macos/README.md) | macOS 菜单栏宿主、Node/PG 打包、本机健康、配对、备份恢复与烟测 | 本机应用与烟测通过；配对成功链路待对应服务端合入，未公证 |
 | [../outputs/local-model-benchmark-review/验收报告.md](../outputs/local-model-benchmark-review/验收报告.md) | 本地模型设置 UI 修正与 M4 Pro Virtual / 16 GB 档位基准 | 3b/7b/14b 双探针及各三次 CLI 完成；14b 发生 swap，32b 跳过；额外模型已清理，实体 Mac 与 UI 视觉复验未做 |

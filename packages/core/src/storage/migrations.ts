@@ -1,0 +1,178 @@
+import type { SqlDriver } from "./driver";
+const statements = [
+  `CREATE TABLE IF NOT EXISTS members (
+  id TEXT PRIMARY KEY,                 
+  nickname TEXT NOT NULL,
+  role TEXT NOT NULL,
+  joined_at INTEGER NOT NULL,
+  left_at INTEGER
+)`,
+  `CREATE TABLE IF NOT EXISTS sync_events (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  entity_type TEXT NOT NULL,           
+  entity_id TEXT NOT NULL,
+  op TEXT NOT NULL,                    
+  visibility_scope TEXT NOT NULL,      
+  owner_member_id TEXT,                
+  payload_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+)`,
+  `CREATE INDEX IF NOT EXISTS idx_sync_events_scope ON sync_events(seq, visibility_scope, owner_member_id)`,
+  `CREATE TABLE IF NOT EXISTS conversations (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,                  
+  owner_member_id TEXT,                
+  status TEXT NOT NULL DEFAULT 'active', 
+  pending_followup INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_conv_dm_owner ON conversations(owner_member_id) WHERE kind = 'dm'`,
+  `CREATE TABLE IF NOT EXISTS messages (
+  id TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL REFERENCES conversations(id),
+  sender_kind TEXT NOT NULL,           
+  sender_member_id TEXT,
+  status TEXT NOT NULL,                
+  content TEXT NOT NULL,
+  visible_len INTEGER NOT NULL DEFAULT 0,
+  client_op_id TEXT UNIQUE,            
+  reply_to_id TEXT,
+  meta_json TEXT NOT NULL DEFAULT '{}',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+)`,
+  `CREATE INDEX IF NOT EXISTS idx_messages_conv_created ON messages(conversation_id, created_at)`,
+  `CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+  message_id UNINDEXED,
+  conversation_id UNINDEXED,
+  content_tok,
+  tokenize = 'unicode61 remove_diacritics 2'
+)`,
+  `CREATE TABLE IF NOT EXISTS diaries (
+  id TEXT PRIMARY KEY,
+  author_member_id TEXT NOT NULL,
+  date_key TEXT NOT NULL,              
+  content TEXT NOT NULL,
+  cat_allowed INTEGER NOT NULL DEFAULT 0,
+  rev INTEGER NOT NULL DEFAULT 1,
+  client_op_id TEXT UNIQUE,
+  deleted_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+)`,
+  `CREATE INDEX IF NOT EXISTS idx_diaries_author_date ON diaries(author_member_id, date_key)`,
+  `CREATE TABLE IF NOT EXISTS memories (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,                  
+  subject_member_id TEXT,              
+  predicate TEXT NOT NULL,             
+  content TEXT NOT NULL,
+  search_terms TEXT NOT NULL DEFAULT '',
+  source_scope TEXT NOT NULL,          
+  source_member_id TEXT NOT NULL,
+  source_entity_id TEXT,
+  source_rev INTEGER NOT NULL DEFAULT 1,
+  evidence_quote TEXT,
+  relay_policy TEXT NOT NULL,          
+  status TEXT NOT NULL DEFAULT 'active', 
+  superseded_by TEXT,
+  valid_until INTEGER,
+  salience REAL NOT NULL DEFAULT 0.5,
+  is_manual INTEGER NOT NULL DEFAULT 0, 
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+)`,
+  `CREATE INDEX IF NOT EXISTS idx_memories_active ON memories(status, kind, subject_member_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_memories_source ON memories(source_entity_id, source_rev)`,
+  `CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+  memory_id UNINDEXED,
+  predicate_tok,
+  terms_tok,
+  content_tok,
+  tokenize = 'unicode61 remove_diacritics 2'
+)`,
+  `CREATE TABLE IF NOT EXISTS profile_cards (
+  scope_key TEXT PRIMARY KEY,          
+  content_md TEXT NOT NULL,
+  source_watermark INTEGER NOT NULL DEFAULT 0,
+  dirty INTEGER NOT NULL DEFAULT 1,
+  updated_at INTEGER NOT NULL
+)`,
+  `CREATE TABLE IF NOT EXISTS soul_state (
+  key TEXT PRIMARY KEY,                
+  value_json TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+)`,
+  `CREATE TABLE IF NOT EXISTS tickets (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,                  
+  creator_member_id TEXT NOT NULL,
+  target_conversation_id TEXT NOT NULL,
+  status TEXT NOT NULL,                
+  due_at INTEGER,
+  spec_json TEXT NOT NULL,
+  result_json TEXT,
+  budget_json TEXT NOT NULL,
+  source_refs_json TEXT NOT NULL DEFAULT '[]',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+)`,
+  `CREATE TABLE IF NOT EXISTS ticket_runs (
+  run_id TEXT PRIMARY KEY,
+  ticket_id TEXT NOT NULL REFERENCES tickets(id),
+  workflow_id TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL,                
+  report_json TEXT,
+  published_message_id TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+)`,
+  `CREATE TABLE IF NOT EXISTS scheduled_jobs (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,                  
+  run_at INTEGER NOT NULL,
+  payload_json TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending', 
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+)`,
+  `CREATE INDEX IF NOT EXISTS idx_scheduled_pending ON scheduled_jobs(status, run_at)`,
+  `CREATE TABLE IF NOT EXISTS cat_diaries (
+  id TEXT PRIMARY KEY,
+  date_key TEXT NOT NULL UNIQUE,
+  summary TEXT NOT NULL,
+  feelings_json TEXT NOT NULL,
+  facts_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+)`,
+  `CREATE TABLE IF NOT EXISTS byok_configs (
+  id TEXT PRIMARY KEY DEFAULT 'default',
+  provider TEXT NOT NULL,              
+  base_url TEXT NOT NULL,
+  smart_model TEXT NOT NULL,
+  fast_model TEXT NOT NULL,
+  kek_version INTEGER NOT NULL DEFAULT 1,
+  encrypted_dek TEXT NOT NULL,         
+  encrypted_api_key TEXT NOT NULL,     
+  key_mask TEXT NOT NULL,              
+  owner_member_id TEXT NOT NULL,
+  daily_bg_token_limit INTEGER NOT NULL DEFAULT 200000,
+  verified_at INTEGER,
+  updated_at INTEGER NOT NULL
+)`,
+  `CREATE TABLE IF NOT EXISTS usage_ledger (
+  id TEXT PRIMARY KEY,
+  date_key TEXT NOT NULL,              
+  category TEXT NOT NULL,              
+  model TEXT NOT NULL,
+  prompt_tokens INTEGER NOT NULL,
+  completion_tokens INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+)`,
+  `CREATE INDEX IF NOT EXISTS idx_usage_date_cat ON usage_ledger(date_key, category)`,
+];
+export function applyHouseholdMigrations(db: SqlDriver) {
+  db.transaction(() => {
+    for (const sql of statements) db.exec(sql);
+  });
+}

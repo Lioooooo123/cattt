@@ -38,6 +38,19 @@ jobs:
           bun install --frozen-lockfile
           bun run typecheck
           bun test
+      - name: 核心引擎（v3）：安装、类型检查、测试与 Eval 门禁
+        working-directory: packages/core
+        run: |
+          bun install --frozen-lockfile
+          bun run typecheck
+          bun test
+          bun run eval
+      - name: 边缘服务（v3）：安装、类型检查与 workerd 集成测试
+        working-directory: apps/edge
+        run: |
+          pnpm install --no-frozen-lockfile
+          pnpm run typecheck
+          pnpm test
 
   backend-integration:
     runs-on: ubuntu-latest

@@ -1,0 +1,35 @@
+name = "cattt-edge"
+main = "src/index.ts"
+compatibility_date = "2026-08-15"
+
+[[durable_objects.bindings]]
+name = "HOUSEHOLDS"
+class_name = "HouseholdDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["HouseholdDO"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "cattt-control"
+database_id = "00000000-0000-0000-0000-000000000000"
+
+[[r2_buckets]]
+binding = "ASSETS"
+bucket_name = "cattt-assets"
+
+[[workflows]]
+name = "cattt-extract-memory"
+binding = "EXTRACT_MEMORY_WORKFLOW"
+class_name = "ExtractMemoryWorkflow"
+
+[[workflows]]
+name = "cattt-delegation"
+binding = "DELEGATION_WORKFLOW"
+class_name = "DelegationWorkflow"
+
+[[workflows]]
+name = "cattt-daily-cat-diary"
+binding = "DAILY_CAT_DIARY_WORKFLOW"
+class_name = "DailyCatDiaryWorkflow"

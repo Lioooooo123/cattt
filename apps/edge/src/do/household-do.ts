@@ -92,6 +92,7 @@ export class HouseholdDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     applyHouseholdMigrations(this.db);
+    this.service.recoverOrphanedTurns();
     this.db.exec(
       "CREATE TABLE IF NOT EXISTS invitation_receipts(code TEXT PRIMARY KEY,member TEXT NOT NULL)",
     );

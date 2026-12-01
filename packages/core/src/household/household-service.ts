@@ -308,6 +308,42 @@ export class HouseholdService {
     }
     return followup;
   }
+  recoverOrphanedTurns() {
+    return this.db.transaction(() => {
+      const orphans = this.db.query<Message>(
+        "SELECT * FROM messages WHERE status='streaming' ORDER BY rowid",
+      );
+      const recovered: string[] = [];
+      for (const m of orphans) {
+        if (this.live.has(m.id)) continue;
+        const c = this.db.queryOne<{
+          id: string;
+          owner_member_id: string | null;
+        }>("SELECT id,owner_member_id FROM conversations WHERE id=?", [
+          m.conversation_id,
+        ]);
+        this.db.exec(
+          "UPDATE messages SET status='failed',updated_at=? WHERE id=? AND status='streaming'",
+          [this.clock.now(), m.id],
+        );
+        if (c) {
+          this.db.exec(
+            "UPDATE conversations SET pending_followup=0 WHERE id=?",
+            [c.id],
+          );
+          appendEvent(
+            this.db,
+            this.clock.now(),
+            "message",
+            m.id,
+            c.owner_member_id,
+          );
+        }
+        recovered.push(m.id);
+      }
+      return recovered;
+    });
+  }
   snapshots(viewerMemberId: string) {
     assertViewer(this.db, { viewerMemberId, scope: "dm" });
     const gate = conversationGate({ viewerMemberId, scope: "dm" });

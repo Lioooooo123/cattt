@@ -355,3 +355,69 @@ test("手动改错保留 search_terms，且群聊静默拦截任一成员的回�
     false,
   );
 });
+
+test("全流累计字节上限、请求超时与重启孤儿轮次回收", async () => {
+  // 1. 累计字节跨多个小 SSE 事件超限时立即中断
+  const smallEvent =
+    'data: {"choices":[{"delta":{"content":"aaaa"},"finish_reason":null}]}\n\n';
+  const enc = new TextEncoder();
+  const cappedModel = createClient({
+    baseUrl: "https://example.org",
+    key: "sk-test",
+    model: "m",
+    maxResponseBytes: 120,
+    fetcher: async () =>
+      new Response(
+        new ReadableStream({
+          start(ctrl) {
+            for (let i = 0; i < 5; i++) ctrl.enqueue(enc.encode(smallEvent));
+            ctrl.close();
+          },
+        }),
+        { status: 200 },
+      ),
+  });
+  await expect(
+    cappedModel([], new AbortController().signal, () => {}),
+  ).rejects.toThrow(/^model_error$/);
+
+  // 2. 模型挂起超过 requestTimeoutMs 时中止并转为 model_error（非取消）
+  const parent = new AbortController();
+  const slowModel = createClient({
+    baseUrl: "https://example.org",
+    key: "sk-test",
+    model: "m",
+    requestTimeoutMs: 40,
+    fetcher: async (_url, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        init.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+      }),
+  });
+  await expect(slowModel([], parent.signal, () => {})).rejects.toThrow(
+    /^model_error$/,
+  );
+  expect(parent.signal.aborted).toBe(false);
+
+  // 3. 实例重启时 recoverOrphanedTurns 自动回收遗留的 streaming 轮次
+  const db = new BunSqliteDriver();
+  applyHouseholdMigrations(db);
+  const clock = fixedClock();
+  const s1 = new HouseholdService(db, clock);
+  s1.join("a", "阿明");
+  const dm = db.queryOne<{ id: string }>(
+    "SELECT id FROM conversations WHERE kind='dm'",
+  )!;
+  const sent = s1.send("a", dm.id, "orphan-1", "还在吗");
+  s1.flush(sent.turnId, "半截回复");
+
+  // 模拟 DO 重启后的全新实例（内存 live map 为空）
+  const s2 = new HouseholdService(db, clock);
+  expect(s2.recoverOrphanedTurns()).toEqual([sent.turnId]);
+  expect(s2.snapshots("a")).toEqual([]);
+  const row = db.queryOne<{ status: string; content: string }>(
+    "SELECT status,content FROM messages WHERE id=?",
+    [sent.turnId],
+  )!;
+  expect(row.status).toBe("failed");
+  expect(row.content).toBe("半截回复");
+});

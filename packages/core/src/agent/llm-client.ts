@@ -3,13 +3,18 @@ import { validateBaseUrl } from "../crypto/ssrf";
 import { usage } from "../storage/usage-ledger";
 import { DomainError } from "../types";
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 
-async function* sse(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
+async function* sse(
+  body: ReadableStream<Uint8Array>,
+  maxBytes = MAX_RESPONSE_BYTES,
+): AsyncGenerator<string> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
   let data: string[] = [];
   let dataSize = 0;
+  let totalBytes = 0;
   function line(value: string): string | undefined {
     if (!value) {
       if (!data.length) {
@@ -22,7 +27,7 @@ async function* sse(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
     }
     if (value.startsWith("data:")) {
       dataSize += value.length + 1;
-      if (dataSize > MAX_RESPONSE_BYTES) {
+      if (dataSize > maxBytes) {
         throw new DomainError("model_error");
       }
       data.push(value.slice(5).replace(/^ /, ""));
@@ -31,8 +36,14 @@ async function* sse(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
   try {
     for (;;) {
       const { value, done } = await reader.read();
+      if (value) {
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          throw new DomainError("model_error");
+        }
+      }
       buffer += decoder.decode(value, { stream: !done });
-      if (buffer.length > MAX_RESPONSE_BYTES) {
+      if (buffer.length > maxBytes) {
         throw new DomainError("model_error");
       }
       let index: number;
@@ -111,18 +122,31 @@ export interface ClientConfig {
   tools?: unknown[];
   testOrigins?: string[];
   maxOutputTokens?: number;
+  maxResponseBytes?: number;
+  requestTimeoutMs?: number;
   fetcher?: (url: string, init: RequestInit) => Promise<Response>;
   onUsage?: (data: z.infer<typeof usage>) => void;
 }
 export function createClient(config: ClientConfig): Model {
   const url =
     validateBaseUrl(config.baseUrl, config.testOrigins) + "/chat/completions";
+  const maxBytes = config.maxResponseBytes ?? MAX_RESPONSE_BYTES;
+  const timeoutMs = config.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   return async (messages, signal, delta) => {
+    const controller = new AbortController();
+    const onParentAbort = () => controller.abort();
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener("abort", onParentAbort, { once: true });
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
     try {
       const response = await (config.fetcher ?? fetch)(url, {
         method: "POST",
         redirect: "manual",
-        signal,
+        signal: controller.signal,
         headers: {
           Authorization: "Bearer " + config.key,
           "Content-Type": "application/json",
@@ -148,8 +172,9 @@ export function createClient(config: ClientConfig): Model {
       const calls = new Map<number, Call>();
       let text = "",
         finished = false;
-      for await (const data of sse(response.body)) {
+      for await (const data of sse(response.body, maxBytes)) {
         signal.throwIfAborted();
+        if (timedOut) throw new DomainError("model_error");
         if (data === "[DONE]") break;
         const event = chunk.parse(JSON.parse(data));
         if (event.usage) config.onUsage?.(event.usage);
@@ -175,12 +200,15 @@ export function createClient(config: ClientConfig): Model {
         }
       }
       signal.throwIfAborted();
-      if (!finished) throw new DomainError("model_error");
+      if (timedOut || !finished) throw new DomainError("model_error");
       return { text, calls: [...calls.values()] };
     } catch (error) {
       signal.throwIfAborted();
       if (error instanceof DomainError) throw error;
       throw new DomainError("model_error");
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onParentAbort);
     }
   };
 }

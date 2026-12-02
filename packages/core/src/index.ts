@@ -20,7 +20,7 @@ export * from "./household/household-service";
 export * from "./world/behavior";
 export * from "./world/yard";
 export { refreshProfileCards } from "./memory/profile-cards";
-export { workflowSnapshot } from "./household/publication";
+export { workflowSnapshot, questionAllowed } from "./household/publication";
 export * from "./storage/web-requests";
 export * from "./web/types";
 export * from "./web/deepseek";

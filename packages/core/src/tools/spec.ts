@@ -15,6 +15,7 @@ export type Run = {
   setFollowup?: (at: number, note: string) => boolean;
   takeWebSlot?: () => boolean;
   active?: () => boolean;
+  saveToolResult?: (output: unknown) => void;
   afterTicket?: () => Promise<void>;
 };
 export type Context = {

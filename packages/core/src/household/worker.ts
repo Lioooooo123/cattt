@@ -14,6 +14,7 @@ export type WorkerOutcome =
       followup?: { at: number; note: string };
     }
   | { kind: "done"; content: string; refs: string[] };
+export const SUPPLEMENT_WAIT_MS = 86400000;
 export type Supplement = { content: string; automatic?: boolean };
 type Step = Omit<ChatMessage, "role"> & {
   role: ChatMessage["role"] | "progress" | "followup";
@@ -124,11 +125,29 @@ export class WorkerRounds {
       n > workerBudget.maxRounds ||
       tokens >= workerBudget.maxTokens ||
       web >= workerBudget.maxWeb;
-    const rows = db.query<Stored>(
+    const all = db.query<Stored>(
       "SELECT * FROM ticket_steps WHERE run_id=? ORDER BY seq",
       [runId],
     );
-    const steps: Step[] = [];
+    const rows = all.filter((r) => r.round < n);
+    const partial = all.filter((r) => r.round === n);
+    let seq = all.length;
+    const persist = (s: Step) =>
+      db.transaction(() => {
+        if (!active()) return false;
+        db.exec("INSERT INTO ticket_steps VALUES(?,?,?,?,?,?,?,?,?)", [
+          runId,
+          ++seq,
+          n,
+          s.role,
+          s.content,
+          s.tool_calls ? JSON.stringify(s.tool_calls) : null,
+          s.tool_call_id ?? null,
+          s.reasoning_content ?? null,
+          clock.now(),
+        ]);
+        return true;
+      });
     const messages: ChatMessage[] = [
       {
         role: "system",
@@ -139,10 +158,11 @@ export class WorkerRounds {
       { role: "user", content: JSON.stringify(snapshot) },
       ...history(rows),
     ];
-    if (supplement) {
+    const pending: Step[] = [];
+    if (supplement && !partial.length) {
       const input = { role: "user" as const, content: supplement.content };
       messages.push(input);
-      steps.push({
+      pending.push({
         ...input,
         role: supplement.automatic ? "followup" : "user",
       });
@@ -156,14 +176,17 @@ export class WorkerRounds {
           )?.content;
     const currentUserText = [
       original,
-      ...rows.filter((r) => r.role === "user").map((r) => r.content),
-      supplement?.automatic ? undefined : supplement?.content,
+      ...[...rows, ...partial]
+        .filter((r) => r.role === "user")
+        .map((r) => r.content),
+      supplement?.automatic || partial.length ? undefined : supplement?.content,
     ]
       .filter(Boolean)
       .join("\n");
     let followup: { at: number; note: string } | undefined;
     let awaitingInput = false;
     let usedWeb = 0;
+    let currentCall: string | undefined;
     const tools = this.factory.build({
       role: "worker",
       view: { scope: "dm", viewerMemberId: ticket.creator_member_id },
@@ -176,33 +199,64 @@ export class WorkerRounds {
           usedWeb++;
           return true;
         },
-        saveProgress: (note) => steps.push({ role: "progress", content: note }),
+        saveToolResult: (output) => {
+          if (currentCall)
+            db.exec("INSERT OR REPLACE INTO ticket_tool_results VALUES(?,?,?)", [
+              runId,
+              currentCall,
+              JSON.stringify(output),
+            ]);
+        },
+        saveProgress: (note) => pending.push({ role: "progress", content: note }),
         setFollowup: (at, note) => {
-          if (!awaitingInput || at <= clock.now()) return false;
+          if (
+            !awaitingInput ||
+            at <= clock.now() ||
+            at > clock.now() + SUPPLEMENT_WAIT_MS
+          )
+            return false;
           followup = { at, note };
           return true;
         },
       },
     });
     const definitions = closing ? undefined : tools.definitions;
+    const stored = partial.find((r) => r.role === "assistant");
     let result: Awaited<ReturnType<Model>>;
-    try {
-      result = await this.model(messages, {
-        signal: new AbortController().signal,
-        delta: () => {},
-        tools: definitions,
+    if (stored) {
+      result = {
+        text: stored.content,
+        reasoning: stored.reasoning_content ?? undefined,
+        calls: stored.tool_calls_json ? JSON.parse(stored.tool_calls_json) : [],
+      };
+      usedWeb = result.calls.filter((c) =>
+        db.queryOne(
+          "SELECT 1 FROM ticket_tool_results WHERE run_id=? AND tool_call_id=?",
+          [runId, c.id],
+        ),
+      ).length;
+    } else {
+      try {
+        result = await this.model(messages, {
+          signal: new AbortController().signal,
+          delta: () => {},
+          tools: definitions,
+        });
+      } catch (error) {
+        if (!active()) return { kind: "cancelled" };
+        throw error;
+      }
+      const ok = db.transaction(() => {
+        for (const s of pending.splice(0)) if (!persist(s)) return false;
+        return persist({
+          role: "assistant",
+          content: result.text,
+          reasoning_content: result.reasoning ?? "",
+          ...(result.calls.length && { tool_calls: result.calls }),
+        });
       });
-    } catch (error) {
-      if (!active()) return { kind: "cancelled" };
-      throw error;
+      if (!ok) return { kind: "cancelled" };
     }
-    if (!active()) return { kind: "cancelled" };
-    steps.push({
-      role: "assistant",
-      content: result.text,
-      reasoning_content: result.reasoning ?? "",
-      ...(result.calls.length && { tool_calls: result.calls }),
-    });
     let answer: z.infer<typeof reply> | undefined;
     try {
       answer = reply.parse(JSON.parse(result.text));
@@ -212,20 +266,38 @@ export class WorkerRounds {
     if (!closing || !result.calls.length) {
       for (const call of result.calls) {
         if (!active()) return { kind: "cancelled" };
+        const done = partial.some(
+          (r) => r.role === "tool" && r.tool_call_id === call.id,
+        );
+        const saved = db.queryOne<{ output_json: string }>(
+          "SELECT output_json FROM ticket_tool_results WHERE run_id=? AND tool_call_id=?",
+          [runId, call.id],
+        );
+        if (done && call.function.name !== "set_followup") continue;
         let output: unknown;
-        try {
-          output = await tools.execute(
-            call.function.name,
-            JSON.parse(call.function.arguments),
-          );
-        } catch {
-          output = { error: "工具调用失败" };
-        }
-        steps.push({
-          role: "tool",
-          tool_call_id: call.id,
-          content: JSON.stringify(output),
+        if (saved) output = JSON.parse(saved.output_json);
+        else
+          try {
+            currentCall = call.id;
+            output = await tools.execute(
+              call.function.name,
+              JSON.parse(call.function.arguments),
+            );
+          } catch {
+            output = { error: "工具调用失败" };
+          } finally {
+            currentCall = undefined;
+          }
+        if (done) continue;
+        const ok = db.transaction(() => {
+          for (const s of pending.splice(0)) if (!persist(s)) return false;
+          return persist({
+            role: "tool",
+            tool_call_id: call.id,
+            content: JSON.stringify(output),
+          });
         });
+        if (!ok) return { kind: "cancelled" };
       }
       if (awaitingInput && answer)
         outcome = {
@@ -239,20 +311,7 @@ export class WorkerRounds {
     }
     return db.transaction(() => {
       if (!active()) return { kind: "cancelled" } as const;
-      const now = clock.now();
-      let seq = rows.length;
-      for (const s of steps)
-        db.exec("INSERT INTO ticket_steps VALUES(?,?,?,?,?,?,?,?,?)", [
-          runId,
-          ++seq,
-          n,
-          s.role,
-          s.content,
-          s.tool_calls ? JSON.stringify(s.tool_calls) : null,
-          s.tool_call_id ?? null,
-          s.reasoning_content ?? null,
-          now,
-        ]);
+      for (const s of pending.splice(0)) persist(s);
       const usage = result.usage ?? {
         prompt: new TextEncoder().encode(
           JSON.stringify({ messages, tools: definitions }),
@@ -263,7 +322,7 @@ export class WorkerRounds {
         runId,
         n,
         JSON.stringify({ outcome, usage, web: usedWeb }),
-        now,
+        clock.now(),
       ]);
       return outcome;
     });

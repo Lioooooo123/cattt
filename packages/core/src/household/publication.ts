@@ -194,6 +194,23 @@ function publicationAllowed(
   }
   return recipients;
 }
+export function questionAllowed(
+  db: SqlDriver,
+  clock: Clock,
+  runId: string,
+  question: string,
+) {
+  const t = db.queryOne<Ticket & { owner_member_id: string | null; kind_c: string }>(
+    "SELECT t.*,c.owner_member_id,c.kind kind_c FROM ticket_runs r JOIN tickets t ON t.id=r.ticket_id JOIN conversations c ON c.id=t.target_conversation_id AND c.status='active' WHERE r.run_id=?",
+    [runId],
+  );
+  if (!t) return false;
+  const v: View = {
+    scope: t.kind_c === "dm" ? "dm" : "group",
+    viewerMemberId: t.owner_member_id ?? t.creator_member_id,
+  };
+  return !!publicationAllowed(db, t, v, clock.now(), { content: question }, Infinity, runId);
+}
 export function submitWorkflowReport(
   db: SqlDriver,
   clock: Clock,

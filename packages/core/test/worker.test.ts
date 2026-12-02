@@ -252,3 +252,111 @@ test("托付仅凭成员原话或手工补充授权原始 URL", async () => {
   ]);
   db.close();
 });
+
+test("首条联网已落账、整轮未提交时重建 Worker，不重复调用模型与联网", async () => {
+  const { db, clock, chat, dm } = scenario();
+  const source = chat("A", "查查花");
+  const { configureByok } = await import("../src/storage/byok-configs");
+  await configureByok(db, clock, "A", new Uint8Array(32), {
+    provider: "deepseek",
+    baseUrl: "https://api.deepseek.com",
+    smart: "s",
+    fast: "f",
+    key: "k",
+  });
+  let searches = 0,
+    models = 0;
+
+  const factory = new ToolFactory(db, clock, {
+    async search() {
+      searches++;
+      return [{ title: "花", url: "https://example.com/a", snippet: "", summary: "花", publishedAt: null }];
+    },
+    async read(url) {
+      return { url, title: "", markdown: "" };
+    },
+  });
+  const call = (id: string, name: string, args: object) => ({
+    id,
+    type: "function" as const,
+    function: { name, arguments: JSON.stringify(args) },
+  });
+  const model: Model = async () => {
+    models++;
+    return {
+      text: "",
+      calls: [
+        call("s1", "web_search", { query: "花" }),
+        call("p1", "save_progress", { note: "查过了" }),
+      ],
+    };
+  };
+  const { runId } = createTicket(
+    db,
+    clock,
+    "A",
+    { kind: "delegation", target: dm("A"), content: "查查花" },
+    source.id,
+  );
+  expect(await new WorkerRounds(db, clock, model, factory).round(runId, 1)).toEqual({
+    kind: "continue",
+  });
+  db.exec("DELETE FROM ticket_rounds WHERE run_id=?", [runId]);
+  db.exec("DELETE FROM ticket_steps WHERE run_id=? AND role!='assistant'", [runId]);
+  expect(await new WorkerRounds(db, clock, model, factory).round(runId, 1)).toEqual({
+    kind: "continue",
+  });
+  expect([models, searches]).toEqual([1, 1]);
+  expect(
+    db.queryOne<{ n: number }>("SELECT count(*) n FROM web_requests")!.n,
+  ).toBe(1);
+  expect(
+    db.query<{ role: string }>(
+      "SELECT role FROM ticket_steps WHERE run_id=? ORDER BY seq",
+      [runId],
+    ).map((r) => r.role),
+  ).toEqual(["assistant", "tool", "progress", "tool"]);
+  db.close();
+});
+
+test("模型返回前撤权，补充问题不能带出日记；跟进时间不能超过补充等待期", async () => {
+  const { questionAllowed } = await import("../src/household/publication");
+  const { SUPPLEMENT_WAIT_MS } = await import("../src/household/worker");
+  let calls = 0;
+  const diary = { date: "2026-12-02", content: "茶花", catAllowed: true };
+  let id = "";
+  const f = setup(async () => {
+    calls++;
+    if (calls === 1)
+      return {
+        text: "",
+        calls: [
+          {
+            id: "read",
+            type: "function",
+            function: { name: "read_allowed_diaries", arguments: '{"query":"茶花"}' },
+          },
+        ],
+      };
+    f.h.saveDiary("A", { ...diary, id, catAllowed: false });
+    return {
+      text: '{"content":"你日记里的茶花是哪天？","needsSupplement":true}',
+      calls: [
+        {
+          id: "late",
+          type: "function",
+          function: {
+            name: "set_followup",
+            arguments: JSON.stringify({ at: f.clock.now() + SUPPLEMENT_WAIT_MS + 1, note: "再问" }),
+          },
+        },
+      ],
+    };
+  });
+  id = f.h.saveDiary("A", diary);
+  expect(await f.worker.round(f.runId, 1)).toEqual({ kind: "continue" });
+  const outcome = await f.worker.round(f.runId, 2);
+  expect(outcome).toEqual({ kind: "needs_supplement", content: "你日记里的茶花是哪天？" });
+  expect(questionAllowed(f.db, f.clock, f.runId, "你日记里的茶花是哪天？")).toBe(false);
+  f.db.close();
+});

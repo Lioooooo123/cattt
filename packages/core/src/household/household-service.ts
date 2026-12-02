@@ -516,6 +516,7 @@ export class HouseholdService {
         "ticket_rounds",
         "ticket_steps",
         "ticket_run_starts",
+        "ticket_tool_results",
       ])
         this.db.exec(
           "DELETE FROM " +

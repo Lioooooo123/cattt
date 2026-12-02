@@ -27,6 +27,7 @@ import {
   cancelTicket,
   ticketRun,
   markTicketWaitingInput,
+  questionAllowed,
   dispatchTicket,
   workflowSnapshot,
   createModelGateway,
@@ -762,6 +763,8 @@ export class HouseholdDO extends DurableObject<Env> {
     round?: number,
   ) {
     const active = this.db.transaction(() => {
+      if (waiting && question && !questionAllowed(this.db, clock, runId, question))
+        question = "还需要你补充一点信息，能再说说吗？";
       markTicketWaitingInput(this.db, runId, waiting, question, round);
       if (!waiting && round)
         this.db.exec(

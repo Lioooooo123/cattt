@@ -138,6 +138,7 @@ const statements = [
   `CREATE TABLE IF NOT EXISTS ticket_rounds(run_id TEXT NOT NULL, round INTEGER NOT NULL, outcome_json TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(run_id,round))`,
   `CREATE TABLE IF NOT EXISTS ticket_steps(run_id TEXT NOT NULL, seq INTEGER NOT NULL, round INTEGER NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, tool_calls_json TEXT, tool_call_id TEXT, reasoning_content TEXT, created_at INTEGER NOT NULL, PRIMARY KEY(run_id,seq))`,
   `CREATE TABLE IF NOT EXISTS ticket_run_starts(run_id TEXT PRIMARY KEY, started_at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS ticket_tool_results(run_id TEXT NOT NULL, tool_call_id TEXT NOT NULL, output_json TEXT NOT NULL, PRIMARY KEY(run_id,tool_call_id))`,
   `CREATE TABLE IF NOT EXISTS scheduled_jobs (
   id TEXT PRIMARY KEY,
   kind TEXT NOT NULL,                  

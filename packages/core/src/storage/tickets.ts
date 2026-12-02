@@ -165,10 +165,21 @@ export function markTicketWaitingInput(
 
 const toolKinds = ["reminder", "delegation", "relay"] as const;
 const toolSchema = z.strictObject({
-  content: z.string().min(1).max(4000),
-  dueAt: z.number().int().nonnegative().optional(),
-  target: z.string().optional(),
-  memoryId: z.string().optional(),
+  content: z.string().min(1).max(4000).describe("事项或提醒的具体内容。"),
+  dueAt: z
+    .number()
+    .int()
+    .nonnegative()
+    .optional()
+    .describe("到期毫秒时间戳；仅 create_reminder 必填。"),
+  target: z
+    .string()
+    .optional()
+    .describe("目标会话 ID；通常省略，由系统自动路由到当前会话或同院伴侣。"),
+  memoryId: z
+    .string()
+    .optional()
+    .describe("仅 create_relay 可选，取自已查到的真实记忆 ID。"),
 });
 export const ticketDefinitions = toolKinds.map((kind) => ({
   type: "function",
@@ -176,8 +187,10 @@ export const ticketDefinitions = toolKinds.map((kind) => ({
     name: "create_" + kind,
     description:
       kind === "relay"
-        ? "仅按成员明确要求转告。memoryId 取自已查到的可转告事实，默认转告给同院另一位成员。"
-        : "按当前成员明确要求创建事项；dueAt 为毫秒时间戳。",
+        ? "仅按成员明确要求转告。通常不要填 target（默认转告给同院另一位成员）；memoryId 取自已查到的可转告事实 ID。"
+        : kind === "reminder"
+          ? "按当前成员明确要求创建定时提醒；dueAt 为毫秒时间戳，通常不要填 target（默认当前会话）。"
+          : "按当前成员明确要求创建异步托付事项；通常不要填 target（默认当前会话）。",
     parameters: z.toJSONSchema(toolSchema),
   },
 }));
@@ -197,17 +210,56 @@ export function bindTicketTools(
           schema: toolSchema,
           execute: async (raw: unknown) => {
             const b = toolSchema.parse(raw);
-            if (kind !== "relay" && b.target && b.target !== current)
-              throw new DomainError("forbidden");
+            const rawTarget = b.target?.trim() || undefined;
             const peer =
-              kind === "relay" && !b.target
-                ? db.queryOne<{ id: string }>(
-                    "SELECT c.id FROM conversations c JOIN members m ON m.id=c.owner_member_id WHERE c.kind='dm' AND c.status='active' AND c.owner_member_id!=? AND m.left_at IS NULL",
+              kind === "relay"
+                ? db.queryOne<{
+                    convId: string;
+                    memberId: string;
+                    nickname: string;
+                  }>(
+                    "SELECT c.id convId,m.id memberId,m.nickname FROM conversations c JOIN members m ON m.id=c.owner_member_id WHERE c.kind='dm' AND c.status='active' AND c.owner_member_id!=? AND m.left_at IS NULL",
                     [creator],
-                  )?.id
-                : undefined;
-            if (kind === "relay" && !b.target && !peer)
+                  )
+                : null;
+            let resolvedTarget: string;
+            if (kind !== "relay") {
+              if (!rawTarget || rawTarget === current) {
+                resolvedTarget = current;
+              } else {
+                const isOtherConv = !!db.queryOne(
+                  "SELECT 1 FROM conversations WHERE id=?",
+                  [rawTarget],
+                );
+                const isOtherMember = !!db.queryOne(
+                  "SELECT 1 FROM members WHERE (id=? OR nickname=?) AND id!=? AND left_at IS NULL",
+                  [rawTarget, rawTarget, creator],
+                );
+                if (isOtherConv || isOtherMember)
+                  throw new DomainError("forbidden");
+                resolvedTarget = current;
+              }
+            } else if (!rawTarget) {
+              if (!peer) throw new DomainError("invalid");
+              resolvedTarget = peer.convId;
+            } else if (
+              db.queryOne("SELECT 1 FROM conversations WHERE id=?", [rawTarget])
+            ) {
+              resolvedTarget = rawTarget;
+            } else if (
+              peer &&
+              (rawTarget === peer.memberId || rawTarget === peer.nickname)
+            ) {
+              resolvedTarget = peer.convId;
+            } else {
               throw new DomainError("invalid");
+            }
+            const validMemoryId =
+              kind === "relay" &&
+              b.memoryId &&
+              db.queryOne("SELECT 1 FROM memories WHERE id=?", [b.memoryId])
+                ? b.memoryId
+                : undefined;
             const result = createTicket(db, clock, creator, {
               content:
                 kind === "relay"
@@ -215,11 +267,10 @@ export function bindTicketTools(
                   : b.content,
               dueAt: b.dueAt,
               kind,
-              target: b.target ?? peer ?? current,
-              sources:
-                kind === "relay" && b.memoryId
-                  ? [{ type: "memory", id: b.memoryId }]
-                  : [{ type: "message", id: messageId, rev: 1 }],
+              target: resolvedTarget,
+              sources: validMemoryId
+                ? [{ type: "memory", id: validMemoryId }]
+                : [{ type: "message", id: messageId, rev: 1 }],
             });
             await afterSave();
             return result;

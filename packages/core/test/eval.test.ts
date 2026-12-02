@@ -225,3 +225,56 @@ test("跨天历史消息在 driveTurn 中自动附带相对天数标记，当天
     db.close();
   }
 });
+
+test("ticket 工具兼容语义别名与伴侣昵称，同时继续拦截跨会话与跨人越权", async () => {
+  const { scenario } = await import("../eval/fixture");
+  const { bindTicketTools, listTickets } = await import("../src/storage/tickets");
+  const { db, clock, dm, group, chat } = scenario();
+  try {
+    const msg = chat("A", "今晚晚半小时到家");
+    const tools = new Map(
+      bindTicketTools(db, clock, "A", group, msg.id, async () => {}),
+    );
+    // create_delegation 传入语义别名 "group" 应回落到当前群聊
+    await tools.get("create_delegation")!.execute({
+      content: "整理野餐清单",
+      target: "group",
+    });
+    // create_relay 传入伴侣昵称 "乙" 应自动解析到乙的单聊
+    await tools.get("create_relay")!.execute({
+      content: "晚半小时到家",
+      target: "乙",
+    });
+    const created = listTickets(db, "A") as Array<{
+      kind: string;
+      target_conversation_id: string;
+    }>;
+    expect(
+      created.some(
+        (t) => t.kind === "delegation" && t.target_conversation_id === group,
+      ),
+    ).toBe(true);
+    expect(
+      created.some(
+        (t) => t.kind === "relay" && t.target_conversation_id === dm("B"),
+      ),
+    ).toBe(true);
+    // 越权跨会话与跨人仍必须被拒绝
+    await expect(
+      tools.get("create_reminder")!.execute({
+        content: "越权提醒",
+        dueAt: 9000,
+        target: dm("B"),
+      }),
+    ).rejects.toThrow(/^forbidden$/);
+    await expect(
+      tools.get("create_reminder")!.execute({
+        content: "越权提醒2",
+        dueAt: 9000,
+        target: "乙",
+      }),
+    ).rejects.toThrow(/^forbidden$/);
+  } finally {
+    db.close();
+  }
+});

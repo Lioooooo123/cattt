@@ -15,6 +15,7 @@ import { isConfidential } from "../memory/pipeline";
 import { insertMessage } from "../storage/messages";
 import { publishCatDiary } from "../storage/cat-diaries";
 import { activeMembers } from "../storage/members";
+import { wrapUntrusted } from "../web/guard";
 const reportSchema = z.strictObject({
   content: z.string().trim().min(1),
   diaryDate: z.iso.date().optional(),
@@ -44,8 +45,8 @@ export function readSource(
   if (ref.type === "web") {
     if (relay) return null;
     return db.queryOne<{ content: string }>(
-      "SELECT markdown content FROM web_cache WHERE id=?",
-      [ref.id],
+      "SELECT c.markdown content FROM web_cache c WHERE c.id=? AND EXISTS(SELECT 1 FROM web_requests q WHERE q.cache_id=c.id AND q.member_id=?)",
+      [ref.id, v.viewerMemberId],
     );
   }
   if (ref.type === "ticket") {
@@ -256,11 +257,9 @@ export function workflowSnapshot(
   return {
     kind: t.kind,
     instruction: String(spec.content ?? ""),
-    facts: refs.map((ref) =>
-      readSource(db, view, ref, now, t.kind === "relay")!.content.slice(
-        0,
-        1000,
-      ),
-    ),
+    facts: refs.map((ref) => {
+      const fact = readSource(db, view, ref, now, t.kind === "relay")!.content.slice(0, 1000);
+      return ref.type === "web" ? JSON.stringify(wrapUntrusted(fact)) : fact;
+    }),
   };
 }

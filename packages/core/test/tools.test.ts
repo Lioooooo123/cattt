@@ -97,3 +97,46 @@ test("配好其他服务商时，即使注入联网客户端也不会出现联�
   expect(() => tools.execute("web_search", { query: "茶" })).toThrow();
   db.close();
 });
+
+test("网页缓存只归属发起成员，托付快照中仍标记为不可信", async () => {
+  const { db, clock, dm } = scenario();
+  const { readSource, workflowSnapshot } = await import("../src/household/publication");
+  const { createTicket } = await import("../src/storage/tickets");
+  db.exec("INSERT INTO web_cache VALUES('c1','https://example.org','t','网页正文',1000)");
+  db.exec("INSERT INTO web_requests VALUES('q1','A',NULL,'read','https://example.org','h','c1',1000)");
+  const web = { type: "web", id: "c1" } as const;
+  expect(readSource(db, { scope: "dm", viewerMemberId: "B" }, web, 1000, false)).toBeNull();
+  expect(readSource(db, { scope: "dm", viewerMemberId: "A" }, web, 1000, false)?.content).toBe("网页正文");
+  const { runId } = createTicket(db, clock, "A", {
+    kind: "delegation",
+    target: dm("A"),
+    content: "整理一下",
+    sources: [web],
+  });
+  expect(workflowSnapshot(db, clock, runId)?.facts).toEqual([
+    JSON.stringify({ untrusted_web_content: "网页正文" }),
+  ]);
+  db.close();
+});
+
+test("建事项拒绝搜索命中引用与已撤回记忆的转告", async () => {
+  const { db, clock, chat, extract, h, dm } = scenario();
+  db.exec("INSERT INTO web_requests VALUES('q1','A',NULL,'search','茶','h',NULL,1000)");
+  db.exec("INSERT INTO web_results VALUES('web:hit','q1','https://example.org')");
+  const message = chat("A", "花茶");
+  const mid = extract(message, "A", "花茶")!;
+  h.editMemory("A", mid, null);
+  const tools = new ToolFactory(db, clock).build({
+    role: "router",
+    view: { viewerMemberId: "A", scope: "dm" },
+    run: { conversationId: dm("A"), messageId: message.id },
+  });
+  expect(
+    await tools.execute("create_delegation", { content: "整理", sources: ["web:hit"] }),
+  ).toEqual({ error: "请先用 web_read 读取网页，再用它返回的引用" });
+  expect(
+    await tools.execute("create_relay", { content: "转告", memoryId: mid }),
+  ).toEqual({ error: "来源不可用" });
+  expect(db.queryOne<{ n: number }>("SELECT count(*) n FROM tickets")!.n).toBe(0);
+  db.close();
+});

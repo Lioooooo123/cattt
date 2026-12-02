@@ -75,6 +75,11 @@ export const ticketTools = [
         for (const raw of b.sources ?? []) {
           const ref = parseRef(raw);
           if (
+            ref?.type === "web" &&
+            !db.queryOne("SELECT 1 FROM web_cache WHERE id=?", [ref.id])
+          )
+            return { error: "请先用 web_read 读取网页，再用它返回的引用" };
+          if (
             !ref ||
             (kind === "relay" && ref.type === "web") ||
             !visibleSource(ctx, ref, kind === "relay")
@@ -82,12 +87,17 @@ export const ticketTools = [
             return { error: "来源不可用" };
           sources.push(ref);
         }
+        if (!sources.length && kind === "relay" && b.memoryId) {
+          const rev = db.queryOne<{ updated_at: number }>(
+            "SELECT updated_at FROM memories WHERE id=?",
+            [b.memoryId],
+          )?.updated_at;
+          const ref: SourceRef = { type: "memory", id: b.memoryId, rev: rev ?? -1 };
+          if (!visibleSource(ctx, ref, true)) return { error: "来源不可用" };
+          sources.push(ref);
+        }
         if (!sources.length)
-          sources.push(
-            kind === "relay" && b.memoryId
-              ? { type: "memory", id: b.memoryId }
-              : { type: "message", id: run.messageId, rev: 1 },
-          );
+          sources.push({ type: "message", id: run.messageId, rev: 1 });
         const result = createTicket(db, clock, creator, {
           content:
             kind === "relay"

@@ -167,3 +167,61 @@ test("内置 JSONL 种子数据集能跑通离线检索指标与外部格式转�
   expect(perltqaRun.summary.overall.passed).toBe(1);
   expect(perltqaRun.summary.retrieval_metrics?.hit_at_k).toBe(1);
 });
+
+test("read_allowed_diaries 支持多关键词分词匹配且不误召回无关或未授权日记", async () => {
+  const { scenario } = await import("../eval/fixture");
+  const { archaeology } = await import("../src/memory/tools");
+  const { db, h, clock } = scenario();
+  try {
+    h.saveDiary("A", {
+      date: "2026-08-15",
+      content: "我把备用钥匙藏在了玄关青瓷花瓶下面",
+      catAllowed: true,
+    });
+    h.saveDiary("A", {
+      date: "2026-08-16",
+      content: "今天在阳台浇水晒太阳",
+      catAllowed: true,
+    });
+    h.saveDiary("A", {
+      date: "2026-08-17",
+      content: "未授权的备用钥匙备注",
+      catAllowed: false,
+    });
+    const tools = archaeology(db, { scope: "dm", viewerMemberId: "A" }, clock);
+    const hits = tools.read_allowed_diaries("备用钥匙 藏在哪里 备用钥匙位置");
+    expect(hits.map((d) => d.content)).toEqual([
+      "我把备用钥匙藏在了玄关青瓷花瓶下面",
+    ]);
+    expect(tools.read_allowed_diaries("火星飞船")).toEqual([]);
+    expect(tools.read_allowed_diaries("").length).toBe(2);
+  } finally {
+    db.close();
+  }
+});
+
+test("跨天历史消息在 driveTurn 中自动附带相对天数标记，当天消息保持简洁", async () => {
+  const { scenario } = await import("../eval/fixture");
+  const { db, h, clock, group } = scenario();
+  try {
+    const old = h.send("A", group, "old-1", "这周着凉嗓子哑");
+    h.finish(old.turnId, "done", "多喝热水");
+    clock.time += 8 * 86_400_000;
+    const today = h.send("A", group, "now-1", "今天感觉好多了");
+    let seen: Array<{ role: string; content: string }> = [];
+    await h.driveTurn(
+      today.turnId,
+      async (messages) => {
+        seen = messages;
+        return { text: "太好了", calls: [] };
+      },
+      () => {},
+    );
+    expect(seen[0]?.content).toContain("## 当前日期");
+    expect(seen[1]?.content).toBe("[8天前] [甲] 这周着凉嗓子哑");
+    expect(seen[2]?.content).toBe("[8天前] 多喝热水");
+    expect(seen[3]?.content).toBe("[甲] 今天感觉好多了");
+  } finally {
+    db.close();
+  }
+});

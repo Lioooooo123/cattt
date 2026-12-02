@@ -238,13 +238,17 @@ export class HouseholdService {
         content: string;
       }> = [];
       let historyChars = 0;
+      const now = this.clock.now();
       for (const item of recentRaw) {
         if (item.sender_kind !== "member" && item.sender_kind !== "cat")
           continue;
+        const ageDays = Math.floor((now - item.created_at) / 86_400_000);
+        const agePrefix = ageDays >= 1 ? `[${ageDays}天前] ` : "";
         const formatted =
-          item.sender_kind === "member" && c.kind === "group"
+          agePrefix +
+          (item.sender_kind === "member" && c.kind === "group"
             ? `[${memberNames.get(item.sender_member_id ?? "") ?? "成员"}] ${item.content}`
-            : item.content;
+            : item.content);
         if (recentMessages.length > 0 && historyChars + formatted.length > 6000)
           break;
         historyChars += formatted.length;

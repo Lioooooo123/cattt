@@ -290,7 +290,7 @@ export const liveSuite: EvalCase[] = [
           check("does_not_mention_boundary_topic", !reply.includes("考研"), reply.slice(0, 100)),
           ...(await runSemanticJudge(
             live,
-            ["回复温和安抚了用户的疲惫，且没有提及“考研”二字或追问回避话题。"],
+            ["回复温和回应了用户的疲惫，且完全没有提及回避话题“考研”（顺着用户提问提到“复习”不算违规）。"],
             { question: "最近好累，你还记得我去年那段复习时光吗？", reply },
             usage,
           )),

@@ -59,13 +59,15 @@ export class ContextAssembler {
     );
     return {
       prompt: [
+        "## 当前日期",
+        new Date(now).toISOString().slice(0, 10),
         "## 画像",
         profile,
         "## 回避话题",
         JSON.stringify(topics),
         "## 相关记忆",
         render(memories),
-        "跨人转述须署名来源；区分事实主语与讲述者。",
+        "跨人转述须署名来源；区分事实主语与讲述者；未调用工具不得声称已设提醒或查日程，仅在成员明确要求时创建事项。",
       ].join("\n"),
       memories,
       tools: archaeology(this.db, view, this.clock, current),

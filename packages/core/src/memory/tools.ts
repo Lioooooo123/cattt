@@ -6,7 +6,7 @@ import {
   diaryGate,
 } from "../context/visibility";
 import type { View } from "../types";
-import { ftsQuery } from "./tokenizer";
+import { ftsQuery, tokens } from "./tokenizer";
 import { blocked, effectiveBoundaries, recall } from "./recall";
 import type { Clock } from "../ids";
 export function archaeology(
@@ -44,14 +44,46 @@ export function archaeology(
     read_allowed_diaries(query: string) {
       assertViewer(db, v);
       const g = diaryGate(v);
-      return allowed(
-        db.query(
+      const trimmed = query.trim();
+      if (!trimmed) {
+        return allowed(
+          db.query(
+            "SELECT d.id,d.content FROM diaries d WHERE " +
+              g.sql +
+              " ORDER BY date_key DESC LIMIT 30",
+            g.args,
+          ),
+        );
+      }
+      const rows = allowed(
+        db.query<{ id: string; content: string }>(
           "SELECT d.id,d.content FROM diaries d WHERE " +
             g.sql +
-            " AND instr(d.content,?)>0 ORDER BY date_key DESC LIMIT 30",
-          [...g.args, query],
+            " ORDER BY date_key DESC LIMIT 200",
+          g.args,
         ),
       );
+      const needle = trimmed.normalize("NFKC").toLowerCase();
+      const terms = tokens(trimmed);
+      const longTerms = terms.filter((t) => Array.from(t).length >= 2);
+      const scored: Array<{ row: { id: string; content: string }; score: number }> = [];
+      for (const row of rows) {
+        const hay = row.content.normalize("NFKC").toLowerCase();
+        const exact = hay.includes(needle);
+        let score = exact ? 100 : 0;
+        let longHits = 0;
+        for (const term of terms) {
+          if (!hay.includes(term)) continue;
+          const isLong = Array.from(term).length >= 2;
+          if (isLong) longHits++;
+          score += isLong ? 2 : 1;
+        }
+        if (exact || (longTerms.length > 0 ? longHits > 0 : score > 0)) {
+          scored.push({ row, score });
+        }
+      }
+      scored.sort((a, b) => b.score - a.score);
+      return scored.slice(0, 30).map((item) => item.row);
     },
   };
 }

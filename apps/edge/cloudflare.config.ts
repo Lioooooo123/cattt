@@ -10,6 +10,7 @@ export default defineConfig({
   worker: {
     name: worker,
     compatibilityDate: "2026-08-15",
+    observability: { enabled: true },
     entrypoint: "src/index.ts",
     env: {
       DB: bindings.d1({

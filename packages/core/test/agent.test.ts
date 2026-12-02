@@ -471,3 +471,30 @@ test("DeepSeek 端点关闭思考模式；探针接受 length 截断", async () 
   await createClient({ ...deepseek, baseUrl: "https://api.openai.com/v1", probe: true })([], new AbortController().signal, () => {});
   expect(bodies.at(-1)?.thinking).toBeUndefined();
 });
+
+test("发给模型的 tools 去掉 $schema；上游错误记录状态与脱敏摘要", async () => {
+  let sent: { tools?: { function: { parameters: Record<string, unknown> } }[] } = {};
+  const logs: unknown[][] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => logs.push(args);
+  try {
+    const client = createClient({
+      key: "sk-secret-123",
+      baseUrl: "https://api.deepseek.com",
+      model: "deepseek-v4-pro",
+      tools: [{ type: "function", function: { name: "t", parameters: { $schema: "x", type: "object" } } }],
+      fetcher: async (_url, init) => {
+        sent = JSON.parse(String(init.body));
+        return new Response('{"error":{"message":"bad request sk-secret-123"}}', { status: 400 });
+      },
+    });
+    await expect(client([], new AbortController().signal, () => {})).rejects.toThrow();
+  } finally {
+    console.error = original;
+  }
+  expect(sent.tools?.[0]?.function.parameters).toEqual({ type: "object" });
+  const line = JSON.stringify(logs);
+  expect(line).toContain("400");
+  expect(line).toContain("bad request");
+  expect(line).not.toContain("sk-secret-123");
+});

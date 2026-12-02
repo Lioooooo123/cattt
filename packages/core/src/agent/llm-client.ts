@@ -129,7 +129,18 @@ export interface ClientConfig {
   fetcher?: (url: string, init: RequestInit) => Promise<Response>;
   onUsage?: (data: z.infer<typeof usage>) => void;
 }
+// zod 的 toJSONSchema 会带 $schema；OpenAI 容忍，但部分兼容服务商会拒收，发送前去掉。
+function sanitizeTools(tools: unknown[] | undefined) {
+  return tools?.map((tool) => {
+    const t = tool as { function?: { parameters?: Record<string, unknown> } };
+    if (!t.function?.parameters) return tool;
+    const { $schema: _drop, ...parameters } = t.function.parameters;
+    return { ...t, function: { ...t.function, parameters } };
+  });
+}
+
 export function createClient(config: ClientConfig): Model {
+  const tools = sanitizeTools(config.tools);
   const url =
     validateBaseUrl(config.baseUrl, config.testOrigins) + "/chat/completions";
   const maxBytes = config.maxResponseBytes ?? MAX_RESPONSE_BYTES;
@@ -160,7 +171,7 @@ export function createClient(config: ClientConfig): Model {
         body: JSON.stringify({
           messages,
           model: config.model,
-          tools: config.tools,
+          tools,
           max_tokens: config.maxOutputTokens,
           stream: true,
           stream_options: { include_usage: true },
@@ -168,6 +179,9 @@ export function createClient(config: ClientConfig): Model {
         }),
       });
       if (!response.ok || !response.body) {
+        // 只记状态码和脱敏后的错误摘要，便于在 Worker 日志里定位服务商拒绝原因。
+        const detail = (await response.text().catch(() => "")).slice(0, 300).split(config.key).join("****");
+        console.error("model_http_error", response.status, config.model, detail);
         if (response.status === 401 || response.status === 403)
           throw new DomainError("byok_unauthorized");
         if (response.status === 402)

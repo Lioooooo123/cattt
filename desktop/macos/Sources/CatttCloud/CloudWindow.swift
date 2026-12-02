@@ -629,10 +629,9 @@ import UniformTypeIdentifiers
     .buttonStyle(.plain)
     .modifier(SidebarShortcut(number: shortcut))
     .help(shortcut.flatMap { $0 <= 9 ? "\(title)（⌘\($0)）" : nil } ?? title)
-    .accessibilityElement(children: .ignore)
     .accessibilityLabel(title)
     .accessibilityValue(badge ?? "")
-    .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    .accessibilityAddTraits(selected ? .isSelected : [])
   }
 
   @ViewBuilder
@@ -681,6 +680,7 @@ import UniformTypeIdentifiers
 
   private static let reminderPresets: [(minutes: Int, label: String)] = [
     (5, "5 分钟后"), (15, "15 分钟后"), (30, "半小时后"), (60, "1 小时后"), (120, "2 小时后"), (180, "3 小时后"),
+    (360, "6 小时后"), (720, "12 小时后"), (1440, "明天这个时候"),
   ]
 
   /// 工具栏副标题：团子此刻在哪、在做什么、心情如何，取代原来占两行的院子卡片。
@@ -810,26 +810,29 @@ import UniformTypeIdentifiers
           }
 
         let canSend = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        Button {
+        Group {
+          // 停止键单独成一个按钮且不挂 ⌘↩，避免回复中想发下一句时误停团子。
           if let streamingId {
-            runAction("cancel-turn") { try await controller.cancelTurn(streamingId) }
+            Button {
+              runAction("cancel-turn") { try await controller.cancelTurn(streamingId) }
+            } label: {
+              composerKey("stop.fill", size: 10, enabled: true)
+            }
+            .help("停止生成")
+            .accessibilityLabel("停止生成")
           } else {
-            sendDraft(in: roomId)
+            Button {
+              sendDraft(in: roomId)
+            } label: {
+              composerKey("arrow.up", size: 13, enabled: canSend)
+            }
+            .disabled(!canSend)
+            .keyboardShortcut(.return, modifiers: .command)
+            .help("发送（↩）")
+            .accessibilityLabel("发送")
           }
-        } label: {
-          Image(systemName: streamingId == nil ? "arrow.up" : "stop.fill")
-            .font(.system(size: streamingId == nil ? 13 : 10, weight: .bold))
-            .foregroundStyle(MacPalette.accentInk)
-            .frame(width: 26, height: 26)
-            .background(MacPalette.accent, in: Circle())
-            .opacity(canSend || streamingId != nil ? 1 : 0.38)
-            .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .disabled(!canSend && streamingId == nil)
-        .keyboardShortcut(.return, modifiers: .command)
-        .help(streamingId == nil ? "发送（↩）" : "停止生成")
-        .accessibilityLabel(streamingId == nil ? "发送" : "停止生成")
         .padding(.bottom, 5)
       }
       .padding(.leading, 14)
@@ -849,6 +852,16 @@ import UniformTypeIdentifiers
     .navigationTitle(roomTitle)
     .navigationSubtitle(yardSubtitle)
     .toolbar { yardToolbar }
+  }
+
+  private func composerKey(_ symbol: String, size: CGFloat, enabled: Bool) -> some View {
+    Image(systemName: symbol)
+      .font(.system(size: size, weight: .bold))
+      .foregroundStyle(MacPalette.accentInk)
+      .frame(width: 26, height: 26)
+      .background(MacPalette.accent, in: Circle())
+      .opacity(enabled ? 1 : 0.38)
+      .contentShape(Circle())
   }
 
   /// 院子互动收进工具栏：倒水、摸摸常驻，陪坐和天气放进「更多」菜单。
@@ -930,7 +943,8 @@ import UniformTypeIdentifiers
       return nil
     }()
     let catFailedEmpty = message.isCat && failed != nil && message.content.isEmpty
-    let thinking = message.isCat && message.content.isEmpty && failed == nil
+    let thinking = message.isCat && message.content.isEmpty && message.status == .streaming
+    let stoppedEmpty = message.isCat && message.content.isEmpty && message.status == .stopped
 
     return HStack(alignment: .top, spacing: 10) {
       if isSelf { Spacer(minLength: 80) }
@@ -948,10 +962,10 @@ import UniformTypeIdentifiers
             TypingDots()
               .frame(height: 20)
           } else {
-            Text(catFailedEmpty ? "团子这次没能回话。" : message.content)
+            Text(catFailedEmpty ? "团子这次没能回话。" : (stoppedEmpty ? "这次回复已停止。" : message.content))
               .font(MacTypo.sans(14))
               .lineSpacing(4)
-              .foregroundStyle(catFailedEmpty ? MacPalette.ink3 : MacPalette.ink)
+              .foregroundStyle(catFailedEmpty || stoppedEmpty ? MacPalette.ink3 : MacPalette.ink)
               .textSelection(.enabled)
           }
         }
@@ -968,7 +982,7 @@ import UniformTypeIdentifiers
         .macSoftShadow()
         .opacity(message.status == .sending ? 0.68 : 1)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(message.senderName)：\(thinking ? "正在想" : (catFailedEmpty ? "没能回话" : message.content))")
+        .accessibilityLabel("\(message.senderName)：\(thinking ? "正在想" : (catFailedEmpty ? "没能回话" : (stoppedEmpty ? "回复已停止" : message.content)))")
 
         if let label = statusLabel(for: message) {
           HStack(spacing: 8) {

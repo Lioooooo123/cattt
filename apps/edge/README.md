@@ -1,6 +1,6 @@
 # 猫猫云端服务
 
-本文是部署配置说明。以下命令在 `apps/edge` 目录运行，要求已安装 `pnpm`、Node.js（`>= 22.23.0`）并登录目标个人 Cloudflare 账户。统一使用仓库锁定的 `pnpm exec cf`（`cf@1.0.0-rc.7` + `wrangler@4.170.0`）。
+本文是部署配置说明。以下命令在 `apps/edge` 目录运行，要求已安装 `pnpm`、Node.js（`>= 22.23.0`）并登录目标个人 Cloudflare 账户。统一使用仓库锁定的 `pnpm exec cf`（`cf@1.0.0-rc.7` + `wrangler@4.169.1`）。
 
 ## 资源与迁移
 

@@ -77,8 +77,10 @@ export class Appearance {
   private readonly tint = new THREE.Color(1, 1, 1);
 
   constructor(private model: Model) {
+    const replacedSources = new Set<THREE.Material>();
     for (const mesh of model.body) {
       const source = mesh.material as THREE.MeshStandardMaterial;
+      replacedSources.add(source);
       const material = new THREE.MeshPhysicalMaterial({ map: source.map, color: source.color });
       this.face.mouth(material);
       this.bodyMaterials.set(mesh, material);
@@ -99,11 +101,13 @@ export class Appearance {
     }
     for (const mesh of model.eyes) {
       const source = mesh.material as THREE.MeshStandardMaterial;
+      replacedSources.add(source);
       const material = new THREE.MeshPhysicalMaterial({ color: source.color });
       this.face.eyes(mesh, material);
       this.eyeMaterials.set(mesh, material);
       mesh.material = material;
     }
+    for (const source of replacedSources) source.dispose();
     for (const mesh of [...model.body, ...model.eyes, ...this.outlines, ...this.shells]) {
       const material = mesh.material as THREE.Material & { color: THREE.Color };
       this.baseColors.set(material, material.color.clone());

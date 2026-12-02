@@ -95,6 +95,7 @@ async function boot() {
   renderer.onScaleEvent = event => {
     const record = { ...event, at: event.at - started };
     resolutionEvents.push(record);
+    if (resolutionEvents.length > 100) resolutionEvents.shift();
     post({ type: 'resolutionScale', event: record });
   };
   let pendingTouches: { at: number; frame: number }[] = [];
@@ -104,7 +105,12 @@ async function boot() {
   const gestures = new CameraGestures(follow, () => renderer.width);
   motionPreference.addEventListener('change', event => { follow.reduceMotion = event.matches; }, { signal: listeners.signal });
   let restored = false;
-  let lastHomeState = '';
+  type HomeState = {
+    id: string; nearest: PlaceId; moving: boolean; settled: boolean; action: string;
+    activity: string; fallback: boolean; drinkDone: boolean; offscreen: boolean; cameraMode: string;
+  };
+  let lastHomeState: HomeState | null = null;
+  let lastSnapshotAt = 0;
   const raycaster = new THREE.Raycaster();
   const catScreenPosition = new THREE.Vector3();
   const tap = (x: number, y: number) => {
@@ -184,7 +190,7 @@ async function boot() {
     atmosphere.hourOverride = null;
     atmosphere.choose(slotValue(message.slot), message.weather === 'rain' ? 'rain' : 'clear', true);
     sharedProjection = true;
-    lastHomeState = '';
+    lastHomeState = null;
   }
   let mailboxHasMail = false;
 
@@ -200,7 +206,7 @@ async function boot() {
       follow.endBrowse(true); gestures.cancel(); pointerId = null;
       post({ type: 'paused', reason, snapshot: snapshot(), report: report() });
     } else {
-      renderer.resetTiming(); previous = null; pacer.reset(); lastHomeState = "";
+      renderer.resetTiming(); previous = null; pacer.reset(); lastHomeState = null;
       post({ type: 'resumed', reason, snapshot: snapshot() });
       if (params.get('fault') !== 'no-first-frame') {
         if (prepared) raf = requestAnimationFrame(frame);
@@ -247,14 +253,16 @@ async function boot() {
       cat!.root.traverse(object => { const mesh = object as THREE.SkinnedMesh; if (mesh.isSkinnedMesh) mesh.skeleton.update(); });
       follow.setSubjectSize(new THREE.Box3().setFromObject(cat!.root, true).getSize(new THREE.Vector3()));
     }
-    for (const [id, p] of nodeEntries) if (Math.hypot(p.x - cat!.position.x, p.z - cat!.position.z) < .09) visitedNodes.add(id);
-    const gap = minimumClearance(cat!.position, behavior?.supportCollider);
-    trajectoryMinClearance = Math.min(trajectoryMinClearance, gap.clearance);
-    if (gap.clearance < 0 && !colliding) {
-      trajectoryViolations++;
-      post({ type: 'collision', collider: gap.id, clearance: gap.clearance, position: { x: cat!.position.x, z: cat!.position.z } });
+    if (recorder.enabled || behavior?.moving || walking) {
+      for (const [id, p] of nodeEntries) if (Math.hypot(p.x - cat!.position.x, p.z - cat!.position.z) < .09) visitedNodes.add(id);
+      const gap = minimumClearance(cat!.position, behavior?.supportCollider);
+      trajectoryMinClearance = Math.min(trajectoryMinClearance, gap.clearance);
+      if (gap.clearance < 0 && !colliding) {
+        trajectoryViolations++;
+        post({ type: 'collision', collider: gap.id, clearance: gap.clearance, position: { x: cat!.position.x, z: cat!.position.z } });
+      }
+      colliding = gap.clearance < 0;
     }
-    colliding = gap.clearance < 0;
     if (composition && !firstFrame && params.get('view') === 'comparison') {
       // 与第一版真机总览完全相同的相机外参；禁止为对照缩放物件。
       follow.compareAt([-.010704768687506583, 1.1834000200033188, -.38656030884626813],
@@ -275,12 +283,26 @@ async function boot() {
     frameIndex++;
     if (behavior) {
       const center = catScreenPosition.set(cat!.position.x, cat!.position.y + .2, cat!.position.z).project(follow.camera);
-      const state = { id: behavior.intent.id, nearest: walker.arrived ? walker.goal : walker.nearest,
-        moving: behavior.moving, settled: behavior.settled, action: cat!.state, activity: behavior.intent.activity,
-        fallback: behavior.fallback, drinkDone: behavior.drinkDone, offscreen: Math.abs(center.x) > 1.1 || Math.abs(center.y) > 1.1 || center.z > 1,
-        cameraMode: follow.mode };
-      const json = JSON.stringify(state);
-      if (json !== lastHomeState) { lastHomeState = json; post({ type: 'cat', ...state, snapshot: snapshot() }); }
+      const id = behavior.intent.id;
+      const nearest = walker.arrived ? walker.goal : walker.nearest;
+      const moving = behavior.moving;
+      const settled = behavior.settled;
+      const action = cat!.state;
+      const activity = behavior.intent.activity;
+      const fallback = behavior.fallback;
+      const drinkDone = behavior.drinkDone;
+      const offscreen = Math.abs(center.x) > 1.1 || Math.abs(center.y) > 1.1 || center.z > 1;
+      const cameraMode = follow.mode;
+      const prev = lastHomeState;
+      if (!prev || prev.id !== id || prev.nearest !== nearest || prev.moving !== moving
+        || prev.settled !== settled || prev.action !== action || prev.activity !== activity
+        || prev.fallback !== fallback || prev.drinkDone !== drinkDone
+        || prev.offscreen !== offscreen || prev.cameraMode !== cameraMode) {
+        const nextState: HomeState = { id, nearest, moving, settled, action, activity, fallback, drinkDone, offscreen, cameraMode };
+        lastHomeState = nextState;
+        lastSnapshotAt = now;
+        post({ type: 'cat', ...nextState, snapshot: snapshot() });
+      }
     }
     for (const touch of pendingTouches) recorder.touch(frameIndex - touch.frame, performance.now() - touch.at);
     pendingTouches = [];
@@ -293,8 +315,10 @@ async function boot() {
     world.update(dt, atmosphere, follow.camera, false, follow.reduceMotion);
     if (!firstFrame && params.has('review')) post({ type: 'startupTiming', phase: 'worldFinished', elapsed: performance.now() - started, duration: performance.now() - worldStarted });
     if (cat!.nesting) cat!.applyNestSupport(world.nestTransform);
-    renderer.gl.toneMappingExposure = atmosphere.current.exposure;
-    applyCatGlow(cat!, atmosphere.current.catGlow);
+    const sky = atmosphere.current;
+    renderer.gl.toneMappingExposure = sky.exposure;
+    renderer.setBloomActive(sky.windowLit > 0.01 || sky.stars > 0.01 || sky.sun > 0.01 || sky.moon > 0.01);
+    applyCatGlow(cat!, sky.catGlow);
     if (walking && walker.arrived) {
       restSeconds += dt;
       if (restSeconds >= 2) {
@@ -340,7 +364,11 @@ async function boot() {
       if (recorder.enabled) {
         post({ type: 'perf', report: report(), snapshot: snapshot(), fps: renderer.fps, scale: renderer.scale,
           nearest: walker.nearest, calls: info.calls, triangles: info.triangles });
-      } else sendSnapshot(); // 保持每秒恢复检查点，不依赖性能采样。
+      } else if (finished - lastSnapshotAt >= 15000) {
+        // 状态/地点变化与 paused 已实时落盘；空闲巡航每 15 秒补一次轻检查点，避免每秒跨桥写 UserDefaults。
+        lastSnapshotAt = finished;
+        sendSnapshot();
+      }
       if (!hud.hidden) hud.textContent = `${renderer.fps.toFixed(0)} fps · ×${renderer.scale.toFixed(2)} · ${walker.nearest}`;
     }
   }
@@ -396,10 +424,22 @@ async function boot() {
   document.addEventListener('visibilitychange', () => syncRunning('visibility'), eventOptions);
   canvas.addEventListener('webglcontextlost', event => {
     event.preventDefault(); contextOK = false; visualReady = false; visualReadyPending = false;
+    prepared = false; preparing = undefined; firstFrame = false; restored = true;
     post({ type: 'contextLost', snapshot: snapshot() }); syncRunning('contextLost');
   }, eventOptions);
   canvas.addEventListener('webglcontextrestored', () => {
-    contextOK = true; post({ type: 'contextRestored' }); syncRunning('contextRestored');
+    contextOK = true;
+    world.scene.traverse(object => {
+      const mesh = object as THREE.Mesh;
+      const materials = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : [];
+      for (const material of materials) {
+        for (const value of Object.values(material)) {
+          if (value instanceof THREE.CanvasTexture || value instanceof THREE.DataTexture) value.needsUpdate = true;
+        }
+      }
+    });
+    renderer.resize(true);
+    post({ type: 'contextRestored' }); syncRunning('contextRestored');
   }, eventOptions);
   addEventListener('pagehide', dispose, { once: true, signal: listeners.signal });
 

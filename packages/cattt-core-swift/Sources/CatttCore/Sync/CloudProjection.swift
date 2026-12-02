@@ -63,14 +63,23 @@ public enum CloudProjection {
     let rows = snapshot?.rows["message"] ?? [:]
     var knownOpIds = Set<String>()
     var knownIds = Set<String>()
+    var allMessageConversations: [String: String] = [:]
     var result: [CloudProjectedMessage] = []
+    result.reserveCapacity(rows.count + pendingOps.count)
+    var maxOrderTs = 0
 
     for (id, row) in rows {
-      guard row["conversation_id"] == .string(conversationId),
-        case .string(let storedContent) = row["content"],
+      if case .string(let cid) = row["conversation_id"] {
+        allMessageConversations[id] = cid
+        guard cid == conversationId else { continue }
+      } else {
+        continue
+      }
+      guard case .string(let storedContent) = row["content"],
         case .int(let createdAt) = row["created_at"]
       else { continue }
       knownIds.insert(id)
+      if createdAt > maxOrderTs { maxOrderTs = createdAt }
       var clientOpId: String?
       if case .string(let op) = row["client_op_id"] {
         clientOpId = op
@@ -121,13 +130,7 @@ public enum CloudProjection {
     }
 
     // Project live streaming turns initiated by partner before sync fetches the message row.
-    // Resolve conversation across ALL snapshot messages first so events missing conversationId
-    // (such as `turn.failed` from another room) never bleed into the wrong conversation.
-    var allMessageConversations: [String: String] = [:]
-    for (id, row) in rows {
-      if case .string(let cid) = row["conversation_id"] { allMessageConversations[id] = cid }
-    }
-    let baseOrderTs = (result.map(\.createdAt).max() ?? 0) + 1
+    let baseOrderTs = maxOrderTs + 1
     for (turnId, turn) in stream.turns where !knownIds.contains(turnId) {
       let resolvedConv = turn.conversationId ?? allMessageConversations[turnId]
       guard resolvedConv == conversationId else { continue }

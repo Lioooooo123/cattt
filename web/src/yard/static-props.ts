@@ -29,7 +29,14 @@ export function batchStaticProps(root: THREE.Object3D) {
     merged.name = `${root.name}_${material.name}`;
     merged.castShadow = meshes[0]!.castShadow;
     merged.receiveShadow = meshes[0]!.receiveShadow;
-    meshes.forEach(mesh => mesh.removeFromParent());
+    const disposed = new Set<THREE.BufferGeometry>();
+    meshes.forEach(mesh => {
+      mesh.removeFromParent();
+      if (!disposed.has(mesh.geometry)) {
+        disposed.add(mesh.geometry);
+        mesh.geometry.dispose();
+      }
+    });
     root.add(merged);
   }
 }

@@ -28,19 +28,30 @@ export async function prepareScene(renderer: Compiler, scene: Scene, camera: Cam
   post: { offscreen: Material[]; screen: Material[] } = { offscreen: [], screen: [] }) {
   const previous = renderer.getRenderTarget();
   const pending: Promise<unknown>[] = [];
+  const tempGeometries: THREE.BufferGeometry[] = [];
   try {
     renderer.setRenderTarget(target);
     pending.push(renderer.compileAsync(scene, camera));
     if (renderer.shadowMap?.enabled) pending.push(compileShadowDepth(renderer, scene, camera));
-    if (post.offscreen.length) pending.push(renderer.compileAsync(quads(post.offscreen), camera));
+    if (post.offscreen.length) {
+      const built = quads(post.offscreen);
+      tempGeometries.push(built.geometry);
+      pending.push(renderer.compileAsync(built.scene, camera));
+    }
     if (post.screen.length) {
       renderer.setRenderTarget(null);
-      pending.push(renderer.compileAsync(quads(post.screen), camera));
+      const built = quads(post.screen);
+      tempGeometries.push(built.geometry);
+      pending.push(renderer.compileAsync(built.scene, camera));
     }
   } finally {
     renderer.setRenderTarget(previous);
   }
-  await Promise.all(pending);
+  try {
+    await Promise.all(pending);
+  } finally {
+    for (const geometry of tempGeometries) geometry.dispose();
+  }
 }
 
 /** 投影物体临时换成深度材质，只编这些物体；光照取自原场景，物体类型（蒙皮、实例）与真实阴影一遍相同。 */
@@ -77,5 +88,5 @@ function quads(materials: Material[]) {
   geometry.setAttribute('position', new THREE.Float32BufferAttribute([-1, 3, 0, -1, -1, 0, 3, -1, 0], 3));
   geometry.setAttribute('uv', new THREE.Float32BufferAttribute([0, 2, 0, 0, 2, 0], 2));
   for (const material of materials) scene.add(new THREE.Mesh(geometry, material));
-  return scene;
+  return { scene, geometry };
 }

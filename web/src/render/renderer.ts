@@ -66,6 +66,7 @@ export class Renderer {
   maxRatio: number | null = null;
 
   private composer: EffectComposer | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
   private finish: ShaderPass | null = null;
   private frames = 0;
   private frame = 0;
@@ -73,6 +74,9 @@ export class Renderer {
   private governor = new AdaptiveScaleGovernor(MIN_SCALE);
   private pendingScale: ScaleDecision | null = null;
   private appliedScale: ScaleDecision | null = null;
+  private lastComposerWidth = 0;
+  private lastComposerHeight = 0;
+  private lastComposerRatio = 0;
   targetFps = 60;
   bloomEnabled = true;
   onScaleEvent: (event: ResolutionScaleEvent) => void = () => {};
@@ -108,14 +112,27 @@ export class Renderer {
     if (this.composer) {
       this.finish = new ShaderPass(FinishShader);
       this.composer.addPass(new RenderPass(scene, camera));
-      if (this.bloomEnabled) this.composer.addPass(new UnrealBloomPass(new THREE.Vector2(this.width, this.height), 0.26, 0.6, 1.15));
+      if (this.bloomEnabled) {
+        this.bloomPass = new UnrealBloomPass(new THREE.Vector2(this.width, this.height), 0.26, 0.6, 1.15);
+        this.composer.addPass(this.bloomPass);
+      }
       this.composer.addPass(this.finish);
     }
     this.resize();
   }
 
+  /** 白天无窗灯/日月/星光等过曝高亮物时动态关闭 11-pass 泛光，省 GPU 带宽。 */
+  setBloomActive(active: boolean) {
+    if (this.bloomPass) this.bloomPass.enabled = this.bloomEnabled && active;
+  }
+
   async prepare(scene: THREE.Scene, camera: THREE.Camera) {
-    await prepareScene(this.gl, scene, camera, this.composer?.readBuffer ?? this.gl.getRenderTarget(), this.postMaterials());
+    // 预编译时确保泛光材质也会被编入管线，避免傍晚首次亮灯时同步编译卡顿。
+    const prevBloom = this.bloomPass?.enabled ?? false;
+    if (this.bloomPass) this.bloomPass.enabled = true;
+    const materials = this.postMaterials();
+    if (this.bloomPass) this.bloomPass.enabled = prevBloom;
+    await prepareScene(this.gl, scene, camera, this.composer?.readBuffer ?? this.gl.getRenderTarget(), materials);
   }
 
   /** 各后处理通道的全屏材质，按最后落到屏幕还是离屏目标分开（色调映射与输出色彩空间不同）。 */
@@ -181,17 +198,32 @@ export class Renderer {
     this.gl.dispose();
   }
 
-  private resize() {
-    const small = this.width * this.height < 620000;
+  resize(force = false) {
+    const width = this.width;
+    const height = this.height;
+    const small = width * height < 620000;
     // 像素比封顶 1.5：视网膜屏按 2 倍渲染是 520 万像素，毛毡着色器撑不住；1.5 倍肉眼差别很小
     const ratio = Math.min(devicePixelRatio, this.maxRatio ?? (small ? 1.25 : 1.5)) * this.scale;
     this.gl.setPixelRatio(ratio);
-    this.gl.setSize(this.width, this.height, false);
+    this.gl.setSize(width, height, false);
     if (this.composer) {
-      this.composer.setPixelRatio(ratio);
-      this.composer.setSize(this.width, this.height);
+      const sizeChanged = force || width !== this.lastComposerWidth || height !== this.lastComposerHeight;
+      const ratioChanged = force || ratio !== this.lastComposerRatio;
+      if (sizeChanged && ratioChanged) {
+        // Three.js EffectComposer.setPixelRatio() 内部会调用一次 setSize()；
+        // 直接同步内部 _pixelRatio 再调一次 setSize()，避免全部 13 个 RenderTarget 被销毁重建两次。
+        (this.composer as unknown as { _pixelRatio: number })._pixelRatio = ratio;
+        this.composer.setSize(width, height);
+      } else if (sizeChanged) {
+        this.composer.setSize(width, height);
+      } else if (ratioChanged) {
+        this.composer.setPixelRatio(ratio);
+      }
+      this.lastComposerWidth = width;
+      this.lastComposerHeight = height;
+      this.lastComposerRatio = ratio;
     }
-    this.onResize(this.width, this.height);
+    this.onResize(width, height);
   }
 
   private govern() {

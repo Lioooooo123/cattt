@@ -29,7 +29,13 @@ export interface PerfReport {
 
 export class PerfRecorder {
   readonly enabled: boolean;
-  constructor(enabled = true) { this.enabled = enabled; }
+  private readonly maxFrames: number;
+  private readonly maxSeconds: number;
+  constructor(enabled = true, maxFrames = 7200, maxSeconds = 600) {
+    this.enabled = enabled;
+    this.maxFrames = maxFrames;
+    this.maxSeconds = maxSeconds;
+  }
   private durations: number[] = [];
   private previous: number | null = null;
   private segments: PerfReport['segments'] = [];
@@ -46,16 +52,19 @@ export class PerfRecorder {
     this.minimum = Math.min(this.minimum ?? scale, scale);
     if (this.previous === null) {
       this.segments.push({ startMs: now, endMs: now, frames: 0 });
+      if (this.segments.length > 256) this.segments.shift();
       const pause = this.pauses.at(-1);
       if (pause && pause.endMs === null) pause.endMs = now;
     } else {
       const ms = now - this.previous;
       if (ms > 0) {
         this.durations.push(ms);
+        if (this.durations.length > this.maxFrames) this.durations.shift();
         this.secondMs += ms;
         this.secondFrames++;
         if (this.secondMs >= 1000) {
           this.perSecond.push(this.secondFrames * 1000 / this.secondMs);
+          if (this.perSecond.length > this.maxSeconds) this.perSecond.shift();
           this.secondMs = 0; this.secondFrames = 0;
         }
         const segment = this.segments.at(-1)!;
@@ -72,11 +81,13 @@ export class PerfRecorder {
     this.previous = null;
     this.secondMs = 0; this.secondFrames = 0;
     this.pauses.push({ startMs: now, endMs: null, reason });
+    if (this.pauses.length > 256) this.pauses.shift();
   }
 
   touch(frames: number, ms: number) {
     if (!this.enabled) return;
     this.touchFrames.push(frames); this.touchTimes.push(ms);
+    if (this.touchFrames.length > 512) { this.touchFrames.shift(); this.touchTimes.shift(); }
   }
 
   report(): PerfReport | null {

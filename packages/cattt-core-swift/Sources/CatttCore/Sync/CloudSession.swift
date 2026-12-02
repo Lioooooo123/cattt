@@ -13,18 +13,45 @@ import Foundation
   public var projectYard: ((YardIntent) async throws -> Void)?
   public private(set) var snapshot: LocalSnapshot?
   public private(set) var yard: YardIntent?
+  /// Increments whenever authoritative snapshot, pendingOps, tickets, or auth state changes.
+  /// Consumers can compare this to avoid re-projecting diaries/rooms on pure streaming text deltas.
+  public private(set) var dataVersion: UInt64 = 0
+  /// Increments on streaming turn deltas/status changes.
+  public private(set) var streamVersion: UInt64 = 0
   private var epoch = UUID()
   private var transitioning = false
   private var syncedUnknownTurns = Set<String>()
+  private var verifiedOwnerUserId: String?
+  private let ownedSession: URLSession?
+  private var deltaNotifyTask: Task<Void, Never>?
+  private var realtimeSyncTask: Task<Void, Never>?
+  private var realtimeSyncToken: UUID?
+  private var needsAnotherRealtimeSync = false
+
+  private static func makeDefaultSession() -> URLSession {
+    let config = URLSessionConfiguration.ephemeral
+    config.timeoutIntervalForRequest = 20
+    config.timeoutIntervalForResource = 60
+    return URLSession(configuration: config)
+  }
 
   public init(
     baseURL: URL, path: String, tokens: TokenStore,
-    session: URLSession = URLSession(configuration: .ephemeral)
+    session: URLSession? = nil
   ) throws {
     let saved = try tokens.read()
     signedIn = saved != nil
     currentUserId = saved?.userId
-    api = CloudAPIClient(auth: AuthClient(baseURL: baseURL, session: session, tokens: tokens))
+    let resolvedSession: URLSession
+    if let session {
+      resolvedSession = session
+      ownedSession = nil
+    } else {
+      let created = Self.makeDefaultSession()
+      resolvedSession = created
+      ownedSession = created
+    }
+    api = CloudAPIClient(auth: AuthClient(baseURL: baseURL, session: resolvedSession, tokens: tokens))
     store = try LocalStore(path: path)
     sync = SyncEngine(api: api, store: store)
     realtime = RealtimeClient(api: api)
@@ -43,17 +70,89 @@ import Foundation
   }
 
   deinit {
+    deltaNotifyTask?.cancel()
+    realtimeSyncTask?.cancel()
     let connection = realtime
-    Task { await connection.stop() }
+    let owned = ownedSession
+    Task {
+      await connection.stop()
+      owned?.finishTasksAndInvalidate()
+    }
+  }
+
+  private func bumpData() {
+    dataVersion &+= 1
+    deltaNotifyTask?.cancel()
+    deltaNotifyTask = nil
+    changed?()
+  }
+
+  private func scheduleDeltaNotify() {
+    streamVersion &+= 1
+    guard deltaNotifyTask == nil else { return }
+    let generation = epoch
+    deltaNotifyTask = Task { @MainActor [weak self] in
+      try? await Task.sleep(nanoseconds: 33_000_000)
+      guard let self, self.isActive(generation) else { return }
+      self.deltaNotifyTask = nil
+      self.changed?()
+    }
+  }
+
+  private func scheduleRealtimeSync(generation: UUID) {
+    if realtimeSyncTask != nil {
+      needsAnotherRealtimeSync = true
+      return
+    }
+    let token = UUID()
+    realtimeSyncToken = token
+    realtimeSyncTask = Task { @MainActor [weak self] in
+      guard let self else { return }
+      // 被 login/invalidate 取消后若已排上新任务，旧任务退出时不能把新任务的引用清掉。
+      defer { if self.realtimeSyncToken == token { self.realtimeSyncTask = nil } }
+      var failures = 0
+      repeat {
+        self.needsAnotherRealtimeSync = false
+        guard self.isActive(generation), !Task.isCancelled else { return }
+        do {
+          try await self.sync.synchronize()
+          try await self.updateSnapshot(generation)
+          guard self.isActive(generation) else { return }
+          failures = 0
+          self.pruneStreamCache()
+          self.bumpData()
+        } catch {
+          // 短暂失败退避重试几次；仍失败时连接多半也断了，交给重连后的 refresh 兜底。
+          guard !(error is CancellationError), failures < 3 else { return }
+          failures += 1
+          do { try await Task.sleep(nanoseconds: UInt64(failures) * 500_000_000) } catch { return }
+          self.needsAnotherRealtimeSync = true
+        }
+      } while self.needsAnotherRealtimeSync
+    }
+  }
+
+  private func pruneStreamCache() {
+    let messageIds = Set((snapshot?.rows["message"] ?? [:]).keys)
+    stream.pruneCompleted(confirmedIds: messageIds, maxCompleted: 16)
+    if syncedUnknownTurns.count > 64 {
+      syncedUnknownTurns = syncedUnknownTurns.filter { stream.turns[$0]?.status == "streaming" }
+    }
   }
 
   public func invalidate() async {
     epoch = UUID()
     changed = nil
     projectYard = nil
+    verifiedOwnerUserId = nil
+    deltaNotifyTask?.cancel()
+    deltaNotifyTask = nil
+    realtimeSyncTask?.cancel()
+    realtimeSyncTask = nil
     await api.auth.invalidate()
     await realtime.stop()
     await sync.stop()
+    ownedSession?.finishTasksAndInvalidate()
   }
 
   public func login(_ credential: LoginCredential, deviceId: String, nickname: String) async throws
@@ -62,6 +161,11 @@ import Foundation
     transitioning = true
     defer { transitioning = false }
     epoch = UUID()
+    verifiedOwnerUserId = nil
+    deltaNotifyTask?.cancel()
+    deltaNotifyTask = nil
+    realtimeSyncTask?.cancel()
+    realtimeSyncTask = nil
     await realtime.stop()
     await sync.stop()
     await sync.resetPaging()
@@ -70,6 +174,7 @@ import Foundation
     let userId = try? await api.auth.current().userId
     currentUserId = userId
     try await store.setOwnerUserId(userId)
+    verifiedOwnerUserId = userId
     signedIn = true
     needsHousehold = false
     snapshot = nil
@@ -79,7 +184,7 @@ import Foundation
     exhaustedHistory = []
     syncedUnknownTurns = []
     stream = TurnStreamAccumulator()
-    changed?()
+    bumpData()
   }
 
   public func connect() async throws {
@@ -110,6 +215,9 @@ import Foundation
     if currentUserId == nil, let tokenUserId {
       currentUserId = tokenUserId
     }
+    if let verifiedOwnerUserId, let currentUserId, verifiedOwnerUserId == currentUserId {
+      return
+    }
     let storedOwner = try await store.ownerUserId()
     if let currentUserId, let storedOwner, storedOwner != currentUserId {
       await sync.resetPaging()
@@ -124,6 +232,7 @@ import Foundation
       }
       try await store.setOwnerUserId(currentUserId)
     }
+    if let currentUserId { verifiedOwnerUserId = currentUserId }
   }
 
   public func loadCached() async throws {
@@ -140,7 +249,7 @@ import Foundation
       yard = intent
       try await projectYard?(intent)
     }
-    changed?()
+    bumpData()
   }
 
   private func updateSnapshot(_ generation: UUID) async throws {
@@ -160,11 +269,11 @@ import Foundation
     } catch CloudError.forbidden {
       guard isActive(generation) else { throw CancellationError() }
       needsHousehold = true
-      changed?()
+      bumpData()
       throw CloudError.forbidden
     } catch {
       try? await updateSnapshot(generation)
-      changed?()
+      bumpData()
       throw error
     }
     guard isActive(generation) else { throw CancellationError() }
@@ -174,7 +283,8 @@ import Foundation
     guard isActive(generation) else { throw CancellationError() }
     try Task.checkCancellation()
     try await updateYard(yardState.intent, generation: generation)
-    changed?()
+    pruneStreamCache()
+    bumpData()
   }
 
   private func updateYard(_ intent: YardIntent, generation: UUID) async throws {
@@ -185,7 +295,7 @@ import Foundation
     try await projectYard?(intent)
   }
 
-  private func receive(_ event: RealtimeEvent) async throws {
+  func receive(_ event: RealtimeEvent) async throws {
     let generation = epoch
     guard isActive(generation) else { return }
     try stream.apply(event)
@@ -195,15 +305,22 @@ import Foundation
       ["turn.delta", "turn.snapshot"].contains(event.type),
       syncedUnknownTurns.insert(turnId).inserted
     {
-      try? await sync.synchronize()
-      try? await updateSnapshot(generation)
+      scheduleRealtimeSync(generation: generation)
     }
     if ["workflow.published", "turn.done", "turn.cancelled", "turn.failed"].contains(event.type) {
-      try await sync.synchronize()
-      try await updateSnapshot(generation)
+      streamVersion &+= 1
+      deltaNotifyTask?.cancel()
+      deltaNotifyTask = nil
+      changed?()
+      scheduleRealtimeSync(generation: generation)
+      return
     }
     guard isActive(generation) else { return }
-    changed?()
+    if event.type == "turn.delta" {
+      scheduleDeltaNotify()
+    } else {
+      bumpData()
+    }
   }
 
   public func act(_ action: YardAction) async throws {
@@ -212,7 +329,7 @@ import Foundation
     let intent = try await api.act(action)
     guard isActive(generation) else { throw CancellationError() }
     try await updateYard(intent, generation: generation)
-    changed?()
+    bumpData()
   }
 
   public func cancelTurn(_ id: String) async throws {
@@ -233,7 +350,7 @@ import Foundation
     let list = try await api.tickets()
     guard isActive(generation) else { throw CancellationError() }
     tickets = list
-    changed?()
+    bumpData()
   }
 
   @discardableResult
@@ -246,7 +363,7 @@ import Foundation
       kind: "reminder", target: conversationId, content: content, dueAt: dueAt)
     guard isActive(generation) else { throw CancellationError() }
     if let updated = try? await api.tickets(), isActive(generation) { tickets = updated }
-    changed?()
+    bumpData()
     return created
   }
 
@@ -256,7 +373,7 @@ import Foundation
     _ = try await api.supplement(id, content: content)
     guard isActive(generation) else { throw CancellationError() }
     if let updated = try? await api.tickets(), isActive(generation) { tickets = updated }
-    changed?()
+    bumpData()
   }
 
   public func cancelTicket(_ id: String) async throws {
@@ -265,7 +382,7 @@ import Foundation
     _ = try await api.cancelTicket(id)
     guard isActive(generation) else { throw CancellationError() }
     if let updated = try? await api.tickets(), isActive(generation) { tickets = updated }
-    changed?()
+    bumpData()
   }
 
   /// Persists the pending write durably in SQLite before attempting network sync.
@@ -277,7 +394,7 @@ import Foundation
     try await ensureCacheOwnership()
     try await store.enqueuePendingOp(write, clientOpId: clientOpId)
     pendingOps = try await store.pendingOps(includeFailed: true)
-    changed?()
+    bumpData()
   }
 
   /// Synchronizes queued writes and updates the local snapshot.
@@ -290,12 +407,12 @@ import Foundation
     } catch {
       if isActive(generation) {
         try? await updateSnapshot(generation)
-        changed?()
+        bumpData()
       }
       throw error
     }
     try await updateSnapshot(generation)
-    changed?()
+    bumpData()
   }
 
   /// Persists the pending write immediately with a stable `clientOpId`, notifies observers so
@@ -321,7 +438,7 @@ import Foundation
         write: .diary(id: nil, date: date, content: content, catAllowed: catAllowed))
       if updatedInPlace {
         pendingOps = try await store.pendingOps(includeFailed: true)
-        changed?()
+        bumpData()
         try await syncQueued()
         return
       }
@@ -334,7 +451,7 @@ import Foundation
         try await store.enqueueOrUpdateDiaryFollowUp(
           createOpId: pendingOpId, date: date, content: content, catAllowed: catAllowed)
         pendingOps = try await store.pendingOps(includeFailed: true)
-        changed?()
+        bumpData()
         try await syncQueued()
         return
       }
@@ -357,10 +474,10 @@ import Foundation
     let generation = epoch
     try await store.retryPendingOp(clientOpId)
     pendingOps = try await store.pendingOps(includeFailed: true)
-    changed?()
+    bumpData()
     try await sync.synchronize()
     try await updateSnapshot(generation)
-    changed?()
+    bumpData()
   }
 
   public func discardPendingOp(_ clientOpId: String) async throws {
@@ -368,7 +485,7 @@ import Foundation
     let generation = epoch
     try await store.removePendingOp(clientOpId)
     try await updateSnapshot(generation)
-    changed?()
+    bumpData()
   }
 
   public func loadOlderMessages(in conversationId: String, limit: Int = 50) async throws -> Int {
@@ -396,7 +513,7 @@ import Foundation
     if count < limit { exhaustedHistory.insert(conversationId) }
     if count > 0 {
       try await updateSnapshot(generation)
-      changed?()
+      bumpData()
     }
     return count
   }
@@ -413,11 +530,15 @@ import Foundation
       let remaining = try await store.pendingOps(includeFailed: true)
       if !remaining.isEmpty {
         pendingOps = remaining
-        changed?()
+        bumpData()
         throw CloudError.unsyncedChanges
       }
     }
     epoch = UUID()
+    deltaNotifyTask?.cancel()
+    deltaNotifyTask = nil
+    realtimeSyncTask?.cancel()
+    realtimeSyncTask = nil
     await realtime.stop()
     await sync.stop()
     await sync.resetPaging()
@@ -443,11 +564,12 @@ import Foundation
     pendingOps = []
     exhaustedHistory = []
     syncedUnknownTurns = []
+    verifiedOwnerUserId = nil
     signedIn = false
     currentUserId = nil
     needsHousehold = false
     stream = TurnStreamAccumulator()
     try await store.wipeAll()
-    changed?()
+    bumpData()
   }
 }

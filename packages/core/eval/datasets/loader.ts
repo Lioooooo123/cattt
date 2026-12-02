@@ -379,11 +379,19 @@ export function benchmarkCasesToEvalCases(
             );
           }
           if (liveExp.judge?.length) {
+            const speakerName =
+              spec.query.speaker === "A"
+                ? (spec.members?.A ?? "甲")
+                : (spec.members?.B ?? "乙");
             scorers.push(
               ...(await runSemanticJudge(
                 live,
                 liveExp.judge,
-                { question: spec.query.utterance, reply },
+                {
+                  question: spec.query.utterance,
+                  reply,
+                  contextSummary: `当前提问者是${speakerName}（成员${spec.query.speaker}），对话空间为${spec.query.scope === "group" ? "群聊" : "单聊"}`,
+                },
                 usage,
               )),
             );

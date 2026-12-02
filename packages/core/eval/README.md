@@ -9,7 +9,7 @@
 | `memory` | `scripted` | 三空间隔离、双主语绑定、日记撤回与手删、L1 画像与扩展词、改口/手改锁/7 天过期、中文 Bigram 与 BM25 权重、逐字引文防幻觉、保密降级、回避话题全层拦截与主动提及放行、退院硬删 |
 | `agent-loop` | `scripted` | 群聊多轮历史与说话人标注、L3 考古工具链、事项创建工具与跨会话越权拦截、整批预检与 1 次有界自纠、5 轮上限截断、`pending_followup` 插话合并、取消保留尾块、重启孤儿轮次回收 |
 | `publication` | `scripted` | 转告幂等与每日限额、加急通道与撤回阻断、私密/旧修订/接收方边界复核、`workflowSnapshot` 过滤、后台预算预占与前台优先 |
-| `memory-bench` | `scripted` & `live` | 声明式 JSONL 基准（`eval/datasets/*.jsonl`），吸收 PerLTQA / DuLeMon / LongMemEval / ConfAIde / PrivacyLens / BFCL 题型，自动输出 `Hit@K`、`MRR` 与零泄露率 |
+| `memory-bench` | `scripted` & `live` | 50 条声明式 JSONL 基准（`eval/datasets/*.jsonl`），吸收 PerLTQA / DuLeMon / LongMemEval / ConfAIde / PrivacyLens / BFCL 题型，覆盖高噪声抗干扰、多跳与主语/讲述者区分、改口/撤回/时间窗口、防套话越权及工具调用决策，自动输出 `Hit@K`、`MRR` 与零泄露率 |
 | `live` | `live` | 真实模型端到端核心 5 例：记忆抽取→召回→私密日记隔离、双主语署名区分、L3 考古工具主动翻查日记、回避话题群聊静默、工具调用创建约定；支持 `--judge live` 语义裁判 |
 
 ## 常用命令

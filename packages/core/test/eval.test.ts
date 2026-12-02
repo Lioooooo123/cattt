@@ -121,7 +121,7 @@ test("selectCases 按模式、套件、标签筛选且用例 ID 全局唯一", (
 });
 
 test("内置 JSONL 种子数据集能跑通离线检索指标与外部格式转换器", async () => {
-  expect(builtinBenchmarks.length).toBeGreaterThanOrEqual(20);
+  expect(builtinBenchmarks.length).toBeGreaterThanOrEqual(50);
   const cases = benchmarkCasesToEvalCases(builtinBenchmarks, "scripted");
   const { summary } = await runEval(cases, { mode: "scripted" });
   expect(summary.overall.failed).toBe(0);

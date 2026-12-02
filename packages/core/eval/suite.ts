@@ -17,6 +17,7 @@ const BUILTIN_DATASET_FILES = [
   "memory-bench.jsonl",
   "updates-and-abstention.jsonl",
   "privacy-contextual.jsonl",
+  "agent-tools-bench.jsonl",
 ];
 
 export const builtinBenchmarks = BUILTIN_DATASET_FILES.flatMap((file) =>

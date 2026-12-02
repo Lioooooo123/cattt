@@ -65,7 +65,12 @@ struct DiaryStorageTests {
         check(DiaryDay.label("2026-02-30") == "2026年3月2日 · 星期一")
         for invalid in ["not-a-date", "2026-13-50"] {
             check(DiaryDay.label(invalid) == invalid, "无效日期原样保留")
+            check(DiaryDay.shortLabel(invalid) == invalid, "短日期：无效日期原样保留")
         }
+        let year = Calendar(identifier: .gregorian).component(.year, from: Date())
+        let thisYearKey = DiaryDay.key(for: Calendar(identifier: .gregorian).date(from: DateComponents(year: year, month: 3, day: 1))!)
+        check(!DiaryDay.shortLabel(thisYearKey).contains("年") && DiaryDay.shortLabel(thisYearKey).hasPrefix("3月1日 · 周"), "短日期：今年省略年份")
+        check(DiaryDay.shortLabel("\(year - 1)-11-07").hasPrefix("\(year - 1)年11月7日 · 周"), "短日期：往年保留年份")
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let a = DiaryStorage(url: root.appendingPathComponent("a/records.json"))

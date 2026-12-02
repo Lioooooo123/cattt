@@ -73,7 +73,7 @@ struct DiaryPaperHeader: View {
     private var infoPill: some View {
         HStack(spacing: 7) {
             IconTile(size: Metrics.iconSlotSm, fill: Palette.inset, circular: true) {
-                Icons.clock(size: IconSize.sm, color: Palette.ink2)
+                Icons.tabDiary(size: IconSize.sm, color: Palette.ink2)
             }
             Text("\((sharedCount ?? store.shownEntries.count)) 条")
                 .font(Typo.sans(12.5))
@@ -94,9 +94,12 @@ struct DiaryPaperView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            filterRow
-                .padding(.horizontal, Metrics.gutterDiary)
-                .padding(.bottom, 8)
+            // 这一天一条都没有时，筛选片没有可筛的东西，只留空态。
+            if !store.diaryEntries(on: store.diaryDay).isEmpty {
+                filterRow
+                    .padding(.horizontal, Metrics.gutterDiary)
+                    .padding(.bottom, 8)
+            }
             entryList
             captureButton
         }
@@ -163,10 +166,18 @@ struct DiaryPaperView: View {
                     }
                     .padding(.vertical, 18)
                 } else if store.shownEntries.isEmpty {
-                    Text(store.diaryFilter == .privateOnly ? "这一天还没有只留给自己的记录" : "这一天还没有记录")
-                        .font(Typo.sans(14))
-                        .foregroundStyle(Palette.ink3)
-                        .padding(.vertical, 22)
+                    let dayIsEmpty = store.diaryEntries(on: store.diaryDay).isEmpty
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(dayIsEmpty ? "这一天还没有记录" : "这一天还没有只留给自己的记录")
+                            .font(Typo.sans(14))
+                            .foregroundStyle(Palette.ink2)
+                        if dayIsEmpty && store.diaryDay == store.diaryToday {
+                            Text("想到什么，点右下角「记一下」写一句就好。")
+                                .font(Typo.sans(13))
+                                .foregroundStyle(Palette.ink3)
+                        }
+                    }
+                    .padding(.vertical, 22)
                 }
                 ForEach(store.shownEntries) { entry in
                     DiaryEntryRow(entry: entry)
@@ -218,10 +229,11 @@ struct DiaryPaperView: View {
                     let records = store.diaryEntries(on: day)
                     Button { store.selectDiaryDay(day) } label: {
                     HStack(spacing: 12) {
-                        Text(day)
+                        Text(DiaryDay.shortLabel(day))
                             .font(Typo.sans(12))
                             .tabularNumbers()
                             .foregroundStyle(Palette.ink3)
+                            .frame(minWidth: 100, alignment: .leading)
 
                         Text(records.first?.text ?? "")
                             .font(Typo.sans(14))

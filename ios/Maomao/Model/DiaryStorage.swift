@@ -48,6 +48,14 @@ enum DiaryDay {
         labelCacheLock.unlock()
         return formatted
     }
+
+    /// 列表里用的短日期：今年省掉年份，「星期六」收成「周六」。例：11月29日 · 周六。
+    static func shortLabel(_ key: String) -> String {
+        let full = label(key)
+        let thisYear = "\(gregorian.component(.year, from: Date()))年"
+        let trimmed = full.hasPrefix(thisYear) ? String(full.dropFirst(thisYear.count)) : full
+        return trimmed.replacingOccurrences(of: "星期", with: "周")
+    }
 }
 
 /// 原生列表的派生读取索引；仅随 entries 更新，不参与落盘和同步。

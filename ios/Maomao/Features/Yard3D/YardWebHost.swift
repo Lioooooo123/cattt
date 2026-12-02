@@ -389,20 +389,23 @@ final class YardSchemeHandler: NSObject, WKURLSchemeHandler {
 /// SwiftUI 里放那个 WKWebView
 struct YardWebView: UIViewRepresentable {
     @ObservedObject var controller: YardWebController
+    var accessibilityHidden = false
 
     func makeUIView(context: Context) -> WKWebView { controller.webView }
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    /// SwiftUI 的 accessibilityHidden 管不到 WKWebView 里的网页无障碍树，直接在 UIKit 层隐藏。
+    func updateUIView(_ uiView: WKWebView, context: Context) { uiView.accessibilityElementsHidden = accessibilityHidden }
 }
 
 /// WebKit 导航、内容进程重载和 WebGL 上下文恢复期间始终有原生天空兜底。
 struct YardWebSurface: View {
     @ObservedObject var controller: YardWebController
+    var accessibilityHidden = false
 
     var body: some View {
         ZStack {
             LinearGradient(colors: [Color(uiColor: controller.backdrop.top), Color(uiColor: controller.backdrop.horizon)],
                            startPoint: .top, endPoint: .bottom)
-            YardWebView(controller: controller)
+            YardWebView(controller: controller, accessibilityHidden: accessibilityHidden)
             if !controller.surfaceReady || controller.coverImage != nil {
                 coverOverlay
                     .opacity(controller.surfaceReady ? 0 : 1)

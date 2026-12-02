@@ -17,7 +17,8 @@ struct YardHomeSurface: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         if let runtime = store.world.yard3D {
-            YardWebSurface(controller: runtime.web)
+            // 院子只是被调成近乎透明，聊天页或日记纸盖住时也要从读屏里拿掉，否则旁白会读到看不见的网页。
+            YardWebSurface(controller: runtime.web, accessibilityHidden: store.screen != .home || store.mailboxOpen)
                 .overlay {
                     if let failure = runtime.web.failure {
                         VStack(spacing: 12) {

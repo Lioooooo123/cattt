@@ -170,7 +170,7 @@ test("内置 JSONL 种子数据集能跑通离线检索指标与外部格式转�
 
 test("read_allowed_diaries 支持多关键词分词匹配且不误召回无关或未授权日记", async () => {
   const { scenario } = await import("../eval/fixture");
-  const { archaeology } = await import("../src/memory/tools");
+  const { ToolFactory } = await import("../src/tools");
   const { db, h, clock } = scenario();
   try {
     h.saveDiary("A", {
@@ -188,13 +188,24 @@ test("read_allowed_diaries 支持多关键词分词匹配且不误召回无关�
       content: "未授权的备用钥匙备注",
       catAllowed: false,
     });
-    const tools = archaeology(db, { scope: "dm", viewerMemberId: "A" }, clock);
-    const hits = tools.read_allowed_diaries("备用钥匙 藏在哪里 备用钥匙位置");
-    expect(hits.map((d) => d.content)).toEqual([
+    const tools = new ToolFactory(db, clock).build({
+      role: "router",
+      view: { scope: "dm", viewerMemberId: "A" },
+      run: {},
+    });
+    const hits = (await tools.execute("read_allowed_diaries", {
+      query: "备用钥匙 藏在哪里 备用钥匙位置",
+    })) as { items: Array<{ summary: string }> };
+    expect(hits.items.map((d) => d.summary)).toEqual([
       "我把备用钥匙藏在了玄关青瓷花瓶下面",
     ]);
-    expect(tools.read_allowed_diaries("火星飞船")).toEqual([]);
-    expect(tools.read_allowed_diaries("").length).toBe(2);
+    expect(
+      await tools.execute("read_allowed_diaries", { query: "火星飞船" }),
+    ).toEqual({ items: [] });
+    const all = (await tools.execute("read_allowed_diaries", { query: "" })) as {
+      items: unknown[];
+    };
+    expect(all.items.length).toBe(2);
   } finally {
     db.close();
   }
@@ -228,20 +239,21 @@ test("跨天历史消息在 driveTurn 中自动附带相对天数标记，当天
 
 test("ticket 工具兼容语义别名与伴侣昵称，同时继续拦截跨会话与跨人越权", async () => {
   const { scenario } = await import("../eval/fixture");
-  const { bindTicketTools, listTickets } = await import("../src/storage/tickets");
+  const { listTickets } = await import("../src/storage/tickets");
+  const { ToolFactory } = await import("../src/tools");
   const { db, clock, dm, group, chat } = scenario();
   try {
     const msg = chat("A", "今晚晚半小时到家");
-    const tools = new Map(
-      bindTicketTools(db, clock, "A", group, msg.id, async () => {}),
-    );
-    // create_delegation 传入语义别名 "group" 应回落到当前群聊
-    await tools.get("create_delegation")!.execute({
+    const tools = new ToolFactory(db, clock).build({
+      role: "router",
+      view: { scope: "group", viewerMemberId: "A" },
+      run: { conversationId: group, messageId: msg.id },
+    });
+    await tools.execute("create_delegation", {
       content: "整理野餐清单",
       target: "group",
     });
-    // create_relay 传入伴侣昵称 "乙" 应自动解析到乙的单聊
-    await tools.get("create_relay")!.execute({
+    await tools.execute("create_relay", {
       content: "晚半小时到家",
       target: "乙",
     });
@@ -259,16 +271,15 @@ test("ticket 工具兼容语义别名与伴侣昵称，同时继续拦截跨会�
         (t) => t.kind === "relay" && t.target_conversation_id === dm("B"),
       ),
     ).toBe(true);
-    // 越权跨会话与跨人仍必须被拒绝
     await expect(
-      tools.get("create_reminder")!.execute({
+      tools.execute("create_reminder", {
         content: "越权提醒",
         dueAt: 9000,
         target: dm("B"),
       }),
     ).rejects.toThrow(/^forbidden$/);
     await expect(
-      tools.get("create_reminder")!.execute({
+      tools.execute("create_reminder", {
         content: "越权提醒2",
         dueAt: 9000,
         target: "乙",

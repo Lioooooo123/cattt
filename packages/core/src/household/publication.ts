@@ -15,11 +15,12 @@ import { isConfidential } from "../memory/pipeline";
 import { insertMessage } from "../storage/messages";
 import { publishCatDiary } from "../storage/cat-diaries";
 import { activeMembers } from "../storage/members";
+import { wrapUntrusted } from "../web/guard";
 const reportSchema = z.strictObject({
   content: z.string().trim().min(1),
   diaryDate: z.iso.date().optional(),
 });
-function readSource(
+export function readSource(
   db: SqlDriver,
   v: View,
   ref: SourceRef,
@@ -39,6 +40,20 @@ function readSource(
     return db.queryOne<{ content: string }>(
       "SELECT content FROM diaries d WHERE id=? AND rev=? AND " + g.sql,
       [ref.id, ref.rev ?? 1, ...g.args],
+    );
+  }
+  if (ref.type === "web") {
+    if (relay) return null;
+    return db.queryOne<{ content: string }>(
+      "SELECT c.markdown content FROM web_cache c WHERE c.id=? AND EXISTS(SELECT 1 FROM web_requests q WHERE q.cache_id=c.id AND q.member_id=?)",
+      [ref.id, v.viewerMemberId],
+    );
+  }
+  if (ref.type === "ticket") {
+    if (relay) return null;
+    return db.queryOne<{ content: string }>(
+      "SELECT t.kind || ' ' || t.status || ' ' || coalesce(json_extract(t.spec_json,'$.content'),'') content FROM tickets t JOIN conversations c ON c.id=t.target_conversation_id WHERE t.id=? AND t.creator_member_id=? AND (c.kind='group' OR ?='dm')",
+      [ref.id, v.viewerMemberId, v.scope],
     );
   }
   const g = conversationGate(v);
@@ -242,11 +257,9 @@ export function workflowSnapshot(
   return {
     kind: t.kind,
     instruction: String(spec.content ?? ""),
-    facts: refs.map((ref) =>
-      readSource(db, view, ref, now, t.kind === "relay")!.content.slice(
-        0,
-        1000,
-      ),
-    ),
+    facts: refs.map((ref) => {
+      const fact = readSource(db, view, ref, now, t.kind === "relay")!.content.slice(0, 1000);
+      return ref.type === "web" ? JSON.stringify(wrapUntrusted(fact)) : fact;
+    }),
   };
 }

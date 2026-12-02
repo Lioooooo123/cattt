@@ -35,7 +35,7 @@ export type Memory = {
   updated_at: number;
 };
 export type SourceRef = {
-  type: "diary" | "message" | "memory";
+  type: "diary" | "message" | "memory" | "web" | "ticket";
   id: string;
   rev?: number;
 };
@@ -53,7 +53,8 @@ export class DomainError extends Error {
       | "model_error"
       | "byok_unauthorized"
       | "byok_quota_exceeded"
-      | "model_rate_limited",
+      | "model_rate_limited"
+      | "web_blocked",
   ) {
     super(code);
   }

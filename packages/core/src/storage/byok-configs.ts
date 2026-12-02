@@ -1,3 +1,4 @@
+import { providers, type ProviderId, type ProviderProfile } from "../llm/providers";
 import type { SqlDriver } from "./driver";
 import { assertViewer } from "../context/visibility";
 import { validateBaseUrl } from "../crypto/ssrf";
@@ -105,26 +106,6 @@ export function markByokVerified(db: SqlDriver, now: number) {
   );
 }
 
-export const providerPresets = {
-  deepseek: {
-    baseUrl: "https://api.deepseek.com",
-    smart: "deepseek-v4-pro",
-    fast: "deepseek-flash",
-  },
-  openrouter: {
-    baseUrl: "https://openrouter.ai/api/v1",
-    smart: "openai/gpt-4.1",
-    fast: "openai/gpt-4.1-mini",
-  },
-  openai: {
-    baseUrl: "https://api.openai.com/v1",
-    smart: "gpt-4.1",
-    fast: "gpt-4.1-mini",
-  },
-  gemini: {
-    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
-    smart: "gemini-2.5-pro",
-    fast: "gemini-2.5-flash",
-  },
-  custom: {},
-} as const;
+export const providerPresets = Object.fromEntries(
+  Object.values(providers).map(({ id, defaults }) => [id, defaults]),
+) as Record<ProviderId, ProviderProfile["defaults"]>;

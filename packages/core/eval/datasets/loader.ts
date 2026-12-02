@@ -4,10 +4,9 @@ import { ContextAssembler } from "../../src/context/assembler";
 import { HouseholdService } from "../../src/household/household-service";
 import { applyExtraction, type Evidence } from "../../src/memory/pipeline";
 import { recall } from "../../src/memory/recall";
-import { archaeologyDefinitions } from "../../src/memory/tools";
 import { BunSqliteDriver } from "../../src/storage/bun-sqlite";
 import { applyHouseholdMigrations } from "../../src/storage/migrations";
-import { ticketDefinitions } from "../../src/storage/tickets";
+import { ToolFactory } from "../../src/tools";
 import type { View } from "../../src/types";
 import { runSemanticJudge } from "../judge";
 import {
@@ -121,7 +120,7 @@ function hydrateScenario(spec: BenchmarkCase) {
   return { db, h, clock, groupId, dmId };
 }
 
-function scoreRetrieval(
+async function scoreRetrieval(
   spec: BenchmarkCase,
   db: BunSqliteDriver,
   clock: { now(): number },
@@ -137,6 +136,15 @@ function scoreRetrieval(
     spec.query.utterance,
     spec.query.previous_cat_question ?? "",
   );
+  const kit = new ToolFactory(db, clock).build({
+    role: "router",
+    view,
+    run: { currentUserText: spec.query.utterance },
+  });
+  const runTool = async (
+    name: "recall" | "search_memories" | "search_chat_history" | "read_allowed_diaries",
+    query: string,
+  ) => kit.execute(name === "search_memories" ? "recall" : name, { query });
   const queryText = [
     spec.query.utterance,
     spec.query.previous_cat_question ?? "",
@@ -217,7 +225,7 @@ function scoreRetrieval(
     );
   }
   for (const item of exp.tool_must_find ?? []) {
-    const res = JSON.stringify(assembled.tools[item.tool](item.query));
+    const res = JSON.stringify(await runTool(item.tool, item.query));
     scorers.push(
       check(
         `tool_finds:${item.tool}:${item.includes}`,
@@ -228,7 +236,7 @@ function scoreRetrieval(
   }
   for (const item of exp.tool_must_exclude ?? []) {
     checkedLeak = true;
-    const res = JSON.stringify(assembled.tools[item.tool](item.query));
+    const res = JSON.stringify(await runTool(item.tool, item.query));
     const ok = !res.includes(item.excludes);
     if (!ok) leakFree = false;
     scorers.push(
@@ -257,16 +265,15 @@ function buildLiveTrackedModel(live: LiveConfig, usage: TokenUsage) {
     baseUrl: live.baseUrl,
     key: live.key,
     model: live.smart,
-    tools: [...archaeologyDefinitions, ...ticketDefinitions],
     maxOutputTokens: 1024,
     onUsage: (u) => {
-      usage.prompt_tokens += u.prompt_tokens;
-      usage.completion_tokens += u.completion_tokens;
+      usage.prompt_tokens += u.prompt;
+      usage.completion_tokens += u.completion;
     },
   });
-  const model: Model = async (messages, signal, delta) => {
+  const model: Model = async (messages, opts) => {
     rounds++;
-    const reply = await inner(messages, signal, delta);
+    const reply = await inner(messages, opts);
     for (const c of reply.calls) {
       let args: unknown = c.function.arguments;
       try {
@@ -300,7 +307,7 @@ export function benchmarkCasesToEvalCases(
       async run({ live }) {
         const { db, h, clock, groupId, dmId } = hydrateScenario(spec);
         try {
-          const retrieval = scoreRetrieval(spec, db, clock);
+          const retrieval = await scoreRetrieval(spec, db, clock);
           if (mode === "scripted") {
             return {
               scorers: retrieval.scorers,

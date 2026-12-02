@@ -77,7 +77,7 @@ test("200 字节即时刷盘，取消保留尾块并结束", async () => {
     events: string[] = [];
   await expect(
     run(
-      async (_, signal, delta) => {
+      async (_, { signal, delta }) => {
         delta("甲".repeat(67));
         delta("乙");
         ctrl.abort();
@@ -109,7 +109,7 @@ test("SSE 跨包、CRLF、用量回调、错误脱敏", async () => {
     key: "test-secret",
     baseUrl: "https://example.org",
     model: "m",
-    onUsage: (u) => (usage = u.prompt_tokens + u.completion_tokens),
+    onUsage: (u) => (usage = u.prompt + u.completion),
     fetcher: Object.assign(
       async (_: unknown, init?: RequestInit) => {
         expect(init?.redirect).toBe("manual");
@@ -125,7 +125,7 @@ test("SSE 跨包、CRLF、用量回调、错误脱敏", async () => {
       { preconnect: fetch.preconnect },
     ),
   });
-  expect((await client([], new AbortController().signal, () => {})).text).toBe(
+  expect((await client([], { signal: new AbortController().signal, delta: () => {} })).text).toBe(
     "早安",
   );
   expect(usage).toBe(5);
@@ -165,7 +165,7 @@ test("家庭服务取消实际模型流并持久化尚未节流落盘的尾块",
   });
   const drive = h.driveTurn(
     turnId,
-    async (_messages, signal, delta) => {
+    async (_messages, { signal, delta }) => {
       delta("在呢");
       wake();
       await new Promise<void>((_, reject) =>
@@ -189,7 +189,7 @@ test("插话在现有流结束后只启动一次续接", async () => {
   const { db, h, group } = scenario();
   const first = h.send("A", group, "first", "看花吗");
   let rounds = 0;
-  const model: Model = async (messages, _signal, delta) => {
+  const model: Model = async (messages, { delta }) => {
     rounds++;
     if (rounds === 1) h.send("B", group, "second", "也带上我");
     else expect(messages.at(-1)?.content).toContain("也带上我");
@@ -206,7 +206,7 @@ test("插话在现有流结束后只启动一次续接", async () => {
 test("稀疏流在 800ms 刷盘，无需等待下一个 delta", async () => {
   const events: string[] = [];
   await run(
-    async (_messages, _signal, delta) => {
+    async (_messages, { delta }) => {
       delta("好");
       await Bun.sleep(850);
       expect(events).toEqual(["delta:0", "flush:1"]);
@@ -235,7 +235,7 @@ test("模型错误响应细分 BYOK 错误码且不泄露供应商诊断", async
       fetcher: async () => new Response(sentinel, { status }),
     });
     await expect(
-      model([], new AbortController().signal, () => {}),
+      model([], { signal: new AbortController().signal, delta: () => {} }),
     ).rejects.toThrow(new RegExp(`^${expected}$`));
   }
 });
@@ -378,7 +378,7 @@ test("全流累计字节上限、请求超时与重启孤儿轮次回收", async
       ),
   });
   await expect(
-    cappedModel([], new AbortController().signal, () => {}),
+    cappedModel([], { signal: new AbortController().signal, delta: () => {} }),
   ).rejects.toThrow(/^model_error$/);
 
   // 2. 模型挂起超过 requestTimeoutMs 时中止并转为 model_error（非取消）
@@ -393,7 +393,7 @@ test("全流累计字节上限、请求超时与重启孤儿轮次回收", async
         init.signal?.addEventListener("abort", () => reject(new Error("aborted")));
       }),
   });
-  await expect(slowModel([], parent.signal, () => {})).rejects.toThrow(
+  await expect(slowModel([], { signal: parent.signal, delta: () => {} })).rejects.toThrow(
     /^model_error$/,
   );
   expect(parent.signal.aborted).toBe(false);
@@ -461,14 +461,14 @@ test("DeepSeek 端点关闭思考模式；探针接受 length 截断", async () 
     bodies.push(JSON.parse(String(init.body)));
     return stream("length");
   };
-  const deepseek = { key: "k", baseUrl: "https://api.deepseek.com", model: "deepseek-flash", maxOutputTokens: 8, fetcher };
+  const deepseek = { provider: "deepseek" as const, key: "k", baseUrl: "https://api.deepseek.com", model: "deepseek-flash", maxOutputTokens: 8, fetcher };
   // 普通调用：length 截断仍算失败
-  await expect(createClient(deepseek)([], new AbortController().signal, () => {})).rejects.toThrow();
+  await expect(createClient(deepseek)([], { signal: new AbortController().signal, delta: () => {} })).rejects.toThrow();
   // 探针：只验证鉴权与模型可达，截断也算通过
-  await createClient({ ...deepseek, probe: true })([], new AbortController().signal, () => {});
+  await createClient({ ...deepseek, probe: true })([], { signal: new AbortController().signal, delta: () => {} });
   expect(bodies.every((b) => JSON.stringify(b.thinking) === '{"type":"disabled"}')).toBe(true);
   // 非 DeepSeek 端点不带 thinking 字段
-  await createClient({ ...deepseek, baseUrl: "https://api.openai.com/v1", probe: true })([], new AbortController().signal, () => {});
+  await createClient({ ...deepseek, provider: "openai", probe: true })([], { signal: new AbortController().signal, delta: () => {} });
   expect(bodies.at(-1)?.thinking).toBeUndefined();
 });
 
@@ -482,13 +482,12 @@ test("发给模型的 tools 去掉 $schema；上游错误记录状态与脱敏�
       key: "sk-secret-123",
       baseUrl: "https://api.deepseek.com",
       model: "deepseek-v4-pro",
-      tools: [{ type: "function", function: { name: "t", parameters: { $schema: "x", type: "object" } } }],
       fetcher: async (_url, init) => {
         sent = JSON.parse(String(init.body));
         return new Response('{"error":{"message":"bad request sk-secret-123"}}', { status: 400 });
       },
     });
-    await expect(client([], new AbortController().signal, () => {})).rejects.toThrow();
+    await expect(client([], { tools: [{ type: "function", function: { name: "t", parameters: { $schema: "x", type: "object" } } }], signal: new AbortController().signal, delta: () => {} })).rejects.toThrow();
   } finally {
     console.error = original;
   }
@@ -512,9 +511,39 @@ test("上游超大错误体只读开头", async () => {
   console.error = () => {};
   try {
     const client = createClient({ key: "k", baseUrl: "https://example.org", model: "m", fetcher: async () => new Response(huge, { status: 500 }) });
-    await expect(client([], new AbortController().signal, () => {})).rejects.toThrow();
+    await expect(client([], { signal: new AbortController().signal, delta: () => {} })).rejects.toThrow();
   } finally {
     console.error = original;
   }
   expect(pulled).toBeLessThan(10);
+});
+
+test("带推理历史的请求失败时不记录上游错误正文", async () => {
+  const logs: unknown[][] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => logs.push(args);
+  try {
+    const client = createClient({
+      key: "k",
+      baseUrl: "https://api.deepseek.com",
+      provider: "deepseek",
+      model: "deepseek-v4-pro",
+      fetcher: async () => new Response('{"error":"bad field 推理标记XYZ"}', { status: 400 }),
+    });
+    await expect(
+      client([{ role: "assistant", content: "", reasoning_content: "推理标记XYZ" }], { signal: new AbortController().signal, delta: () => {} }),
+    ).rejects.toThrow();
+  } finally {
+    console.error = original;
+  }
+  const line = JSON.stringify(logs);
+  expect(line).toContain("400");
+  expect(line).not.toContain("推理标记XYZ");
+});
+
+test("Eval 按 hostname 识别等价的 DeepSeek 地址", async () => {
+  const { providerForBaseUrl } = await import("../src/llm/providers");
+  expect(providerForBaseUrl("https://api.deepseek.com:443")).toBe("deepseek");
+  expect(providerForBaseUrl("https://api.deepseek.com/")).toBe("deepseek");
+  expect(providerForBaseUrl("https://example.org/v1")).toBe("custom");
 });

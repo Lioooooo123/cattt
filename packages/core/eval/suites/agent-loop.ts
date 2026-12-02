@@ -35,7 +35,7 @@ export const agentLoopSuite: EvalCase[] = [
         const deltas: Array<{ delta: string; offset: number }> = [];
         await h.driveTurn(
           r2.turnId,
-          async (messages, _signal, delta) => {
+          async (messages, { delta }) => {
             observed = messages;
             delta("鸳鸯锅");
             delta("刚好");
@@ -105,7 +105,7 @@ export const agentLoopSuite: EvalCase[] = [
         const sent = h.send("A", dm("A"), "arch-1", "白贝壳放哪儿了？");
         let rounds = 0;
         const toolResults: string[] = [];
-        const model: Model = async (messages, _signal, delta) => {
+        const model: Model = async (messages, { delta }) => {
           rounds++;
           if (rounds === 1) {
             return {
@@ -169,7 +169,7 @@ export const agentLoopSuite: EvalCase[] = [
         const sent = h.send("A", dm("A"), "tk-1", "明早提醒我吃药，再帮我转告乙带伞");
         let rounds = 0;
         let alarmSynced = 0;
-        const model: Model = async (_messages, _signal, delta) => {
+        const model: Model = async (_messages, { delta }) => {
           rounds++;
           if (rounds === 1) {
             return {
@@ -274,7 +274,7 @@ export const agentLoopSuite: EvalCase[] = [
       ]);
       const statuses: string[] = [];
       await runTurn({
-        model: async (_m, _s, delta) => {
+        model: async (_m, { delta }) => {
           rounds++;
           if (rounds === 1) {
             return {
@@ -392,7 +392,7 @@ export const agentLoopSuite: EvalCase[] = [
         let sawBothFollowups = false;
         await h.driveTurn(
           first.turnId,
-          async (messages, _signal, delta) => {
+          async (messages, { delta }) => {
             rounds++;
             if (rounds === 1) {
               h.send("B", group, "f-2", "等等我");
@@ -440,7 +440,7 @@ export const agentLoopSuite: EvalCase[] = [
         let turns = 0;
         const driving = h.driveTurn(
           first.turnId,
-          async (messages, signal, delta) => {
+          async (messages, { signal, delta }) => {
             turns++;
             if (turns === 1) {
               delta("今天有点");

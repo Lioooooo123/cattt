@@ -178,6 +178,21 @@ const statements = [
   created_at INTEGER NOT NULL
 )`,
   `CREATE INDEX IF NOT EXISTS idx_usage_date_cat ON usage_ledger(date_key, category)`,
+  `CREATE TABLE IF NOT EXISTS web_requests (
+    id TEXT PRIMARY KEY, member_id TEXT NOT NULL, ticket_id TEXT,
+    kind TEXT NOT NULL, query_or_url TEXT NOT NULL, result_hash TEXT NOT NULL,
+    cache_id TEXT, created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_web_member_created ON web_requests(member_id, created_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_web_ticket ON web_requests(ticket_id)`,
+  `CREATE TABLE IF NOT EXISTS web_results (
+    ref TEXT PRIMARY KEY, request_id TEXT NOT NULL, url TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_web_results_request ON web_results(request_id)`,
+  `CREATE TABLE IF NOT EXISTS web_cache (
+    id TEXT PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL, markdown TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
 ];
 export function applyHouseholdMigrations(db: SqlDriver) {
   db.transaction(() => {

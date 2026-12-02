@@ -30,6 +30,7 @@ const historyAdvance = z.strictObject({
 });
 
 const toolName = z.enum([
+  "recall",
   "search_memories",
   "search_chat_history",
   "read_allowed_diaries",

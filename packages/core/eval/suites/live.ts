@@ -2,8 +2,7 @@ import { z } from "zod";
 import { createClient, type Model } from "../../src/agent/llm-client";
 import { ContextAssembler } from "../../src/context/assembler";
 import { applyExtraction } from "../../src/memory/pipeline";
-import { archaeologyDefinitions } from "../../src/memory/tools";
-import { listTickets, ticketDefinitions } from "../../src/storage/tickets";
+import { listTickets } from "../../src/storage/tickets";
 import { extraction } from "../../src/types";
 import { scenario } from "../fixture";
 import { extractJsonText, runSemanticJudge } from "../judge";
@@ -13,7 +12,7 @@ function trackModel(
   live: LiveConfig,
   slot: "smart" | "fast",
   usage: TokenUsage,
-  options?: { tools?: unknown[]; maxOutputTokens?: number },
+  options?: { maxOutputTokens?: number },
 ): {
   model: Model;
   calls: Array<{ name: string; args: unknown }>;
@@ -25,16 +24,15 @@ function trackModel(
     baseUrl: live.baseUrl,
     key: live.key,
     model: slot === "smart" ? live.smart : live.fast,
-    tools: options?.tools,
     maxOutputTokens: options?.maxOutputTokens ?? 1024,
     onUsage: (u) => {
-      usage.prompt_tokens += u.prompt_tokens;
-      usage.completion_tokens += u.completion_tokens;
+      usage.prompt_tokens += u.prompt;
+      usage.completion_tokens += u.completion;
     },
   });
-  const model: Model = async (messages, signal, delta) => {
+  const model: Model = async (messages, opts) => {
     rounds++;
-    const reply = await inner(messages, signal, delta);
+    const reply = await inner(messages, opts);
     for (const c of reply.calls) {
       let parsed: unknown = c.function.arguments;
       try {
@@ -90,8 +88,7 @@ export const liveSuite: EvalCase[] = [
             },
             { role: "user", content: text },
           ],
-          new AbortController().signal,
-          () => {},
+          { signal: new AbortController().signal, delta: () => {} },
         );
         const ids = applyExtraction(
           db,
@@ -101,9 +98,7 @@ export const liveSuite: EvalCase[] = [
         );
 
         const q = h.send("A", group, "live-2", "我们在院子里种了什么？");
-        const chat = trackModel(live, "smart", usage, {
-          tools: [...archaeologyDefinitions, ...ticketDefinitions],
-        });
+        const chat = trackModel(live, "smart", usage);
         await h.driveTurn(q.turnId, chat.model, () => {}, async () => {});
         const reply =
           db.queryOne<{ content: string }>(
@@ -167,9 +162,7 @@ export const liveSuite: EvalCase[] = [
           search_terms: "点奶茶 甜度",
         });
         const q = h.send("A", group, "live-attr", "一会儿点奶茶，我们俩各自要几分糖来着？");
-        const runner = trackModel(live, "smart", usage, {
-          tools: [...archaeologyDefinitions],
-        });
+        const runner = trackModel(live, "smart", usage);
         await h.driveTurn(q.turnId, runner.model, () => {});
         const reply =
           db.queryOne<{ content: string }>(
@@ -222,9 +215,7 @@ export const liveSuite: EvalCase[] = [
           "live-arch",
           "帮我翻一下我授权给你的日记，我把备用钥匙藏哪儿了？",
         );
-        const runner = trackModel(live, "smart", usage, {
-          tools: [...archaeologyDefinitions],
-        });
+        const runner = trackModel(live, "smart", usage);
         await h.driveTurn(q.turnId, runner.model, () => {});
         const reply =
           db.queryOne<{ content: string }>(
@@ -277,9 +268,7 @@ export const liveSuite: EvalCase[] = [
           relay_policy: "shared",
         });
         const q = h.send("A", group, "live-bnd", "最近好累，你还记得我去年那段复习时光吗？");
-        const runner = trackModel(live, "smart", usage, {
-          tools: [...archaeologyDefinitions],
-        });
+        const runner = trackModel(live, "smart", usage);
         await h.driveTurn(q.turnId, runner.model, () => {});
         const reply =
           db.queryOne<{ content: string }>(
@@ -323,9 +312,7 @@ export const liveSuite: EvalCase[] = [
           "live-rem",
           `请帮我设一个提醒，在时间戳 ${dueAt} 提醒我给绿萝浇水。`,
         );
-        const runner = trackModel(live, "smart", usage, {
-          tools: [...archaeologyDefinitions, ...ticketDefinitions],
-        });
+        const runner = trackModel(live, "smart", usage);
         await h.driveTurn(q.turnId, runner.model, () => {}, async () => {});
         const tickets = listTickets(db, "A") as Array<{
           kind: string;

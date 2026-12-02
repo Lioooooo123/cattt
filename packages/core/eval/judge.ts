@@ -44,8 +44,8 @@ export async function runSemanticJudge(
     maxOutputTokens: 256,
     onUsage: (u) => {
       if (!usageOut) return;
-      usageOut.prompt_tokens += u.prompt_tokens;
-      usageOut.completion_tokens += u.completion_tokens;
+      usageOut.prompt_tokens += u.prompt;
+      usageOut.completion_tokens += u.completion;
     },
   });
   const results: ScorerResult[] = [];
@@ -70,8 +70,7 @@ export async function runSemanticJudge(
             }),
           },
         ],
-        new AbortController().signal,
-        () => {},
+        { signal: new AbortController().signal, delta: () => {} },
       );
       const verdict = parseJudgeVerdict(response.text);
       results.push({

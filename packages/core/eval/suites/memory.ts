@@ -1,9 +1,9 @@
 import { ContextAssembler } from "../../src/context/assembler";
 import { applyExtraction } from "../../src/memory/pipeline";
 import { recall } from "../../src/memory/recall";
-import { archaeology } from "../../src/memory/tools";
 import { visibleMemories } from "../../src/storage/memories";
 import { configureByok } from "../../src/storage/byok-configs";
+import { ToolFactory } from "../../src/tools";
 import { scenario, VIEW_A, VIEW_B, VIEW_GROUP } from "../fixture";
 import { check, type EvalCase } from "../types";
 
@@ -14,7 +14,7 @@ export const memorySuite: EvalCase[] = [
     title: "三空间 SQL 隔离与同步边界",
     tags: ["privacy", "isolation", "redline"],
     mode: "scripted",
-    run() {
+    async run() {
       const { db, h, clock, chat, extract } = scenario();
       try {
         for (const id of ["A", "B"]) {
@@ -34,13 +34,23 @@ export const memorySuite: EvalCase[] = [
         const scorers = [];
         for (const view of [VIEW_A, VIEW_B, VIEW_GROUP]) {
           const label = view.scope === "group" ? "group" : `dm:${view.viewerMemberId}`;
-          const tools = archaeology(db, view, clock);
+          const tools = new ToolFactory(db, clock).build({
+            role: "router",
+            view,
+            run: {},
+          });
           const own = view.scope === "dm" ? [view.viewerMemberId] : [];
           const memOwners = visibleMemories(db, view, clock.now()).map(
             (m) => m.source_member_id,
           );
-          const chatHits = tools.search_chat_history("保密").map((m) => m.content);
-          const diaryHits = tools.read_allowed_diaries("").map((d) => d.content);
+          const chatRes = (await tools.execute("search_chat_history", {
+            query: "保密",
+          })) as { items: Array<{ summary: string }> };
+          const diaryRes = (await tools.execute("read_allowed_diaries", {
+            query: "",
+          })) as { items: Array<{ summary: string }> };
+          const chatHits = chatRes.items.map((m) => m.summary);
+          const diaryHits = diaryRes.items.map((d) => d.summary);
           const foreign = view.viewerMemberId === "A" ? "B" : "A";
           const syncJson = JSON.stringify(
             h.pullSyncEvents(view.viewerMemberId, 0, 100),
@@ -374,7 +384,7 @@ export const memorySuite: EvalCase[] = [
     title: "回避话题全层拦截（单聊/群聊/L1/L2/L3）与主动提及放行",
     tags: ["privacy", "boundary", "redline"],
     mode: "scripted",
-    run() {
+    async run() {
       const { db, clock, chat, extract } = scenario();
       try {
         extract(chat("B", "以后别提考研了"), "B", "不想提考研", {
@@ -393,8 +403,19 @@ export const memorySuite: EvalCase[] = [
         const asm = new ContextAssembler(db, clock);
         const groupSilent = asm.assemble(VIEW_GROUP, "聊聊去年复习");
         const groupOptIn = asm.assemble(VIEW_GROUP, "我想聊一下考研");
-        const toolSilent = groupSilent.tools.search_memories("复习");
-        const chatSilent = groupSilent.tools.search_chat_history("备考");
+        const kit = new ToolFactory(db, clock).build({
+          role: "router",
+          view: VIEW_GROUP,
+          run: { currentUserText: "聊聊去年复习" },
+        });
+        const toolSilent = (
+          (await kit.execute("recall", { query: "复习" })) as { items: unknown[] }
+        ).items;
+        const chatSilent = (
+          (await kit.execute("search_chat_history", { query: "备考" })) as {
+            items: unknown[];
+          }
+        ).items;
 
         const boundaryRow = db.queryOne<{ relay_policy: string }>(
           "SELECT relay_policy FROM memories WHERE kind='boundary'",

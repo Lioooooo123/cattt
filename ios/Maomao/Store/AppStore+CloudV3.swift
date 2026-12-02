@@ -28,6 +28,7 @@ extension AppStore {
     private func resetCloudV3ViewState(clearDrafts: Bool = true) {
         cloudV3ConversationID = nil
         cloudV3InviteCode = ""
+        cloudV3Provider = nil
         cloudV3KeyMask = nil
         cloudV3ReportedErrors = []
         cloudV3LastProjectedDataVersion = .max
@@ -188,6 +189,7 @@ extension AppStore {
             guard let self, let bridge, self.cloudV3 === bridge else { return }
             if let status = try? await bridge.session.api.byok() {
                 guard self.cloudV3 === bridge else { return }
+                self.cloudV3Provider = status.provider
                 self.cloudV3KeyMask = status.keyMask
             }
         }
@@ -325,6 +327,7 @@ extension AppStore {
                     baseUrl: baseUrl, smart: smart, fast: fast
                 )
                 guard self.cloudV3 === bridge else { return }
+                self.cloudV3Provider = provider.rawValue
                 self.cloudV3KeyMask = mask
                 self.backendStatus = "模型密钥已保存（\(mask)）"
             } catch let error as CloudError {

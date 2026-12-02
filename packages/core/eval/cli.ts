@@ -8,7 +8,7 @@ import { allEvalCases } from "./suite";
 import type { EvalMode, LiveConfig } from "./types";
 
 const USAGE = `用法：
-  bun run eval [--mode scripted|live] [--suite all|memory|agent-loop|publication|memory-bench|live]
+  bun run eval [--mode scripted|live] [--suite all|memory|agent-loop|publication|web-safety|memory-bench|live]
                [--dataset <path.jsonl>] [--case <id>] [--tag <tag>]
                [--judge none|live] [--out <dir>] [--json]
   bun run eval --list

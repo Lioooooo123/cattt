@@ -5,6 +5,7 @@ export type EvalSuiteName =
   | "memory"
   | "agent-loop"
   | "publication"
+  | "web-safety"
   | "memory-bench"
   | "live";
 

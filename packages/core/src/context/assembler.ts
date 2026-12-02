@@ -3,7 +3,6 @@ import type { Clock } from "../ids";
 import type { View, Memory } from "../types";
 import { profileCard } from "../memory/profile-cards";
 import { effectiveBoundaries, recall } from "../memory/recall";
-import { archaeology } from "../memory/tools";
 export class ContextAssembler {
   constructor(
     private db: SqlDriver,
@@ -70,7 +69,6 @@ export class ContextAssembler {
         "跨人转述须署名来源；区分事实主语与讲述者；未调用工具不得声称已设提醒或查日程，仅在成员明确要求时创建事项。",
       ].join("\n"),
       memories,
-      tools: archaeology(this.db, view, this.clock, current),
     };
   }
 }

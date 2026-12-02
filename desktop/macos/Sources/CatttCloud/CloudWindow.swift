@@ -118,6 +118,9 @@ import UniformTypeIdentifiers
         await bootstrapSignedInSession()
       }
     }
+    .onChange(of: controller.configuredProvider, initial: true) { _, preset in
+      provider = preset ?? .deepseek
+    }
     .onChange(of: controller.yard?.weather) { _, weather in
       if let weather { selectedWeather = weather }
     }
@@ -1372,6 +1375,12 @@ import UniformTypeIdentifiers
               }
               .labelsHidden()
               .frame(maxWidth: 220)
+            }
+
+            if provider != .deepseek {
+              Text("联网查询目前只在 DeepSeek 下可用")
+                .font(MacTypo.sans(12.5))
+                .foregroundStyle(MacPalette.ink3)
             }
 
             if provider == .custom {

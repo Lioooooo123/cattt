@@ -185,6 +185,10 @@ const statements = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_web_member_created ON web_requests(member_id, created_at)`,
   `CREATE INDEX IF NOT EXISTS idx_web_ticket ON web_requests(ticket_id)`,
+  `CREATE TABLE IF NOT EXISTS web_results (
+    ref TEXT PRIMARY KEY, request_id TEXT NOT NULL, url TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_web_results_request ON web_results(request_id)`,
   `CREATE TABLE IF NOT EXISTS web_cache (
     id TEXT PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL, markdown TEXT NOT NULL,
     created_at INTEGER NOT NULL

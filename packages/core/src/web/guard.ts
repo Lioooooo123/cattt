@@ -43,14 +43,11 @@ export function checkReadTarget(
   const url = ref ? registeredRefs.get(input) : input;
   if (!url) return { ok: false, reason: "unknown_target" } as const;
   if (!ref) {
-    const urls = currentUserText.match(/https?:\/\/[^\s<>"“”《》]+/giu) ?? [];
-    if (
-      !urls.some(
-        (token) =>
-          token === input ||
-          token.replace(/[。，！？；、）)\]]+$/u, "") === input,
-      )
-    )
+    const urls = (
+      currentUserText.match(/https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+/gi) ??
+      []
+    ).map((token) => token.replace(/[.,;:!?'")\]]+$/, ""));
+    if (!urls.includes(input))
       return { ok: false, reason: "unknown_target" } as const;
   }
   try {

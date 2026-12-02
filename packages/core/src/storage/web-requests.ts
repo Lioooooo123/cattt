@@ -15,6 +15,7 @@ export function recordWebRequest(
   db: SqlDriver,
   row: WebRequest,
   page?: WebPage,
+  hits: readonly { ref: string; url: string }[] = [],
 ) {
   db.transaction(() => {
     if (page) {
@@ -40,7 +41,24 @@ export function recordWebRequest(
         row.createdAt,
       ],
     );
+    for (const hit of hits)
+      db.exec("INSERT INTO web_results(ref,request_id,url) VALUES(?,?,?)", [
+        hit.ref,
+        row.id,
+        hit.url,
+      ]);
   });
+}
+export function registeredWebRefs(
+  db: SqlDriver,
+  scope: { memberId: string; ticketId?: string; since?: number },
+) {
+  const rows = db.query<{ ref: string; url: string }>(
+    "SELECT r.ref,r.url FROM web_results r JOIN web_requests q ON q.id=r.request_id WHERE q.member_id=? AND " +
+      (scope.ticketId ? "q.ticket_id=?" : "q.ticket_id IS NULL AND q.created_at>=?"),
+    [scope.memberId, scope.ticketId ?? scope.since ?? 0],
+  );
+  return new Map(rows.map((r) => [r.ref, r.url]));
 }
 export function getWebCache(db: SqlDriver, id: string) {
   return db.queryOne<WebPage>(
@@ -50,6 +68,10 @@ export function getWebCache(db: SqlDriver, id: string) {
 }
 export function deleteMemberWebData(db: SqlDriver, memberId: string) {
   db.transaction(() => {
+    db.exec(
+      "DELETE FROM web_results WHERE request_id IN (SELECT id FROM web_requests WHERE member_id = ?)",
+      [memberId],
+    );
     db.exec("DELETE FROM web_requests WHERE member_id = ?", [memberId]);
     db.exec(
       "DELETE FROM web_cache WHERE id NOT IN (SELECT cache_id FROM web_requests WHERE cache_id IS NOT NULL)",

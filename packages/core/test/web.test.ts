@@ -6,6 +6,7 @@ import {
   checkReadTarget,
   wrapUntrusted,
   recordWebRequest,
+  registeredWebRefs,
   getWebCache,
   deleteMemberWebData,
   dailyWebCount,
@@ -17,7 +18,7 @@ import { BunSqliteDriver } from "../src/storage/bun-sqlite";
 
 const url = "https://example.org/page";
 const hit = { url, title: "标题", snippet: "短", summary: "长" };
-test("每次请求重新取 Key，使用官方字段并限制正文长度", async () => {
+test("每次请求重新取 Key，使用官方字段并保留完整正文", async () => {
   let calls = 0;
   const web = createDeepSeekWebSearch({
     key: async () => String(++calls),
@@ -46,7 +47,7 @@ test("每次请求重新取 Key，使用官方字段并限制正文长度", asyn
   expect(await web.read(url)).toEqual({
     url,
     title: "标题",
-    markdown: "猫".repeat(12000),
+    markdown: "猫".repeat(12001),
   });
 });
 const client = (response: Response) =>
@@ -69,7 +70,7 @@ test("空搜索有效，非法结构和超过字节限制的响应拒绝", async
 test("服务商状态映射", async () => {
   for (const [code, reason] of [
     [401, "byok_unauthorized"],
-    [403, "byok_unauthorized"],
+    [403, "web_blocked"],
     [402, "byok_quota_exceeded"],
     [429, "model_rate_limited"],
     [500, "model_error"],
@@ -113,6 +114,9 @@ test("只放行登记引用或用户消息中的完整公开 URL", () => {
     });
   expect(check("web:1", "")).toEqual({ ok: true, url });
   expect(check(url, "请看" + url + "。")).toEqual({ ok: true, url });
+  expect(check(url, "请看" + url + "，明天聊")).toEqual({ ok: true, url });
+  expect(check(url, "看这个 (" + url + ").")).toEqual({ ok: true, url });
+  expect(check(url + "，明天聊", "请看" + url + "，明天聊").ok).toBe(false);
   expect(check(url + "?p=1").ok).toBe(true);
   for (const input of [
     "web:2",
@@ -176,4 +180,29 @@ test("逐户按 UTC 日计数、逐事项计数，缓存懒删及共享引用清
   expect(getWebCache(db, "edge")).toBeTruthy();
   deleteMemberWebData(db, "乙");
   expect(getWebCache(db, "edge")).toBeNull();
+});
+test("一次搜索多条命中只计一次配额，之后可按事项或本轮取回登记引用", () => {
+  const db = new BunSqliteDriver();
+  applyHouseholdMigrations(db);
+  const other = "https://example.org/other";
+  const base = { memberId: "甲", kind: "search", queryOrUrl: "猫", resultHash: "h", cacheId: null } as const;
+  recordWebRequest(db, { ...base, id: "s1", ticketId: "t", createdAt: 5 }, undefined, [
+    { ref: "web:a", url },
+    { ref: "web:b", url: other },
+  ]);
+  recordWebRequest(db, { ...base, id: "s2", ticketId: null, createdAt: 10 }, undefined, [
+    { ref: "web:c", url },
+  ]);
+  expect(ticketWebCount(db, "t")).toBe(1);
+  const refs = registeredWebRefs(db, { memberId: "甲", ticketId: "t" });
+  expect([...refs]).toEqual([["web:a", url], ["web:b", other]]);
+  for (const ref of ["web:a", "web:b"])
+    expect(
+      checkReadTarget(ref, { currentUserText: "", registeredRefs: refs, boundaries: [] }).ok,
+    ).toBe(true);
+  expect([...registeredWebRefs(db, { memberId: "甲", since: 10 })]).toEqual([["web:c", url]]);
+  expect(registeredWebRefs(db, { memberId: "甲", since: 11 }).size).toBe(0);
+  expect(registeredWebRefs(db, { memberId: "乙", ticketId: "t" }).size).toBe(0);
+  deleteMemberWebData(db, "甲");
+  expect(db.queryOne<{ n: number }>("SELECT count(*) n FROM web_results")!.n).toBe(0);
 });

@@ -53,7 +53,8 @@ export class DomainError extends Error {
       | "model_error"
       | "byok_unauthorized"
       | "byok_quota_exceeded"
-      | "model_rate_limited",
+      | "model_rate_limited"
+      | "web_blocked",
   ) {
     super(code);
   }

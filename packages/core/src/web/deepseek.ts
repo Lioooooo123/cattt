@@ -66,8 +66,9 @@ export function createDeepSeekWebSearch({
         void response.body?.cancel().catch(() => {});
         switch (response.status) {
           case 401:
-          case 403:
             throw new DomainError("byok_unauthorized");
+          case 403:
+            throw new DomainError("web_blocked");
           case 402:
             throw new DomainError("byok_quota_exceeded");
           case 429:
@@ -93,11 +94,7 @@ export function createDeepSeekWebSearch({
     },
     async read(url) {
       const { title, content } = await post("fetch", { url }, pageResponse);
-      return {
-        url,
-        title,
-        markdown: Array.from(content).slice(0, 12000).join(""),
-      };
+      return { url, title, markdown: content };
     },
   };
 }

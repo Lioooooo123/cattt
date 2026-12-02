@@ -370,4 +370,9 @@ test("真实模型偶尔直接写正文或包代码块时，按最终答复收�
     expect(await f.worker.round(f.runId, 1)).toEqual({ kind: "done", content, refs: [] });
     f.db.close();
   }
+  for (const text of ['["去公园"]', '"去公园"', '{"answer":"去公园"}']) {
+    const f = setup(async () => ({ text, calls: [] }));
+    expect(await f.worker.round(f.runId, 1)).toEqual({ kind: "failed" });
+    f.db.close();
+  }
 });

@@ -34,13 +34,15 @@ const reply = z.strictObject({
 });
 function parseReply(text: string, calling: boolean) {
   const body = text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/, "$1");
+  let raw: unknown;
   try {
-    return reply.parse(JSON.parse(body));
+    raw = JSON.parse(body);
   } catch {
     return body && !calling && !body.startsWith("{")
       ? { content: body, refs: [], needsSupplement: false }
       : undefined;
   }
+  return reply.safeParse(raw).data;
 }
 function history(rows: Stored[]): ChatMessage[] {
   const cutoff = (rows.at(-1)?.round ?? 0) - 3;

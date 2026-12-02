@@ -31,9 +31,9 @@ struct DiaryEntryRow: View {
 
     /// 团子自己写的那一条：暖纸色（"团子写的东西"的既定语义），左上一枚小爪印，可以"聊聊"。
     private var catCard: some View {
-        CatDiaryPaperCard(title: "团子的一天", text: entry.text) {
+        CatDiaryPaperCard(title: "\(store.catName)的一天", text: entry.text) {
             HStack {
-                Text("团子")
+                Text(store.catName)
                     .font(Typo.sans(10.5))
                     .tracking(track(0.04, 10.5))
                     .foregroundStyle(Palette.paperInk)
@@ -137,7 +137,7 @@ struct DiaryEntryRow: View {
                 Text(entry.photoCaption ?? "")
                     .font(Typo.mono(10))
                     .tracking(track(0.05, 10))
-                    .foregroundStyle(Color(hex: 0x26301F, alpha: 0.5))
+                    .foregroundStyle(Palette.ink.opacity(0.5))
                     .padding(9)
             }
     }
@@ -161,7 +161,7 @@ struct DiaryEntryRow: View {
                     .fixedSize(horizontal: false, vertical: true)
 
                 HStack {
-                    Text("团子")
+                    Text(store.catName)
                         .font(Typo.sans(10.5))
                         .tracking(track(0.04, 10.5))
                         .foregroundStyle(Palette.paperInk)
@@ -255,7 +255,6 @@ struct CatDiaryPaperCard<Footer: View>: View {
                 .stroke(Palette.paperRule, lineWidth: 1)
         )
         .softShadow()
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(title + "，" + text)
+        .accessibilityElement(children: .contain)
     }
 }

@@ -15,7 +15,7 @@ struct AgreementsView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
+                LazyVStack(alignment: .leading, spacing: 20) {
                     Text("约好的，到时聊。托给我的，我慢慢想。")
                         .font(Typo.sans(13)).foregroundStyle(Palette.ink3)
                     if loading { ProgressView().frame(maxWidth: .infinity) }

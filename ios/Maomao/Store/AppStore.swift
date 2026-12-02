@@ -44,8 +44,10 @@ final class AppStore: ObservableObject {
     @Published var cloudV3LegacyPendingOpIDs: [String] = []
     var cloudV3LegacyPendingOpsCount: Int { cloudV3LegacyPendingOpIDs.count }
     var cloudV3ReportedErrors: Set<String> = []
+    var cloudV3LastProjectedDataVersion: UInt64 = .max
     var isEnqueuingCloudV3Message = false
     var isEnqueuingCloudV3Diary = false
+    var creationPersistTask: Task<Void, Never>?
     @Published var viewedIndex = 0
     @Published private(set) var reaction: String?
     @Published private(set) var camera = WorldCamera()
@@ -285,6 +287,7 @@ final class AppStore: ObservableObject {
 
     /// 右上角头像钮打开的系统 sheet。
     @Published var showsMe = false
+    @Published var showsCloudV3Connect = false
     @Published var showsMemoryControls = false
     @Published var memoryShowsBoundaries = false
     @Published var withdrawnSource: MemoryImpactAction?
@@ -511,7 +514,7 @@ final class AppStore: ObservableObject {
     }
     #endif
     private func advanceCamera(_ dt:Double) {
-        advanceFlag(dt)
+        if !world.uses3D { advanceFlag(dt) }
         advanceConditions(dt)
         if world.uses3D {
             // @Published 对相同值也发通知；跟随镜头不应每帧刷新整个原生界面。

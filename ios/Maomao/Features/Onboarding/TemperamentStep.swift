@@ -3,61 +3,79 @@ import SwiftUI
 /// A2 气质 1/3。四个预设 + 可展开的四条三档细调。
 struct TemperamentStep: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.screenInsets) private var insets
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var selectionTicks = 0
 
     var body: some View {
-        VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("它是什么脾气")
-                    .font(Typo.serif(25, bold: true))
-                    .foregroundStyle(Palette.ink)
+        ScrollViewReader { scroller in
+            VStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("它是什么脾气")
+                        .font(Typo.serif(25, bold: true))
+                        .foregroundStyle(Palette.ink)
 
-                Text("这决定它主不主动、话多不多、多久才跟你熟。之后还能改。")
-                    .font(Typo.sans(13.5))
-                    .lineHeight(1.85, size: 13.5)
-                    .foregroundStyle(Palette.ink3)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, Metrics.gutterOnboarding)
-            .padding(.top, 26)
-            .padding(.bottom, 16)
+                    Text("这决定它主不主动、话多不多、多久才跟你熟。之后还能改。")
+                        .font(Typo.sans(13.5))
+                        .lineHeight(1.85, size: 13.5)
+                        .foregroundStyle(Palette.ink3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Metrics.gutterOnboarding)
+                .padding(.top, 26)
+                .padding(.bottom, 16)
 
-            ScrollView {
-                VStack(spacing: 11) {
-                    ForEach(Temperament.allCases) { preset in
-                        presetCard(preset)
+                ScrollView {
+                    VStack(spacing: 11) {
+                        ForEach(Temperament.allCases) { preset in
+                            presetCard(preset)
+                        }
+
+                        if store.traitsOpen {
+                            traitPanel
+                                .id("trait-panel")
+                        }
                     }
+                    .padding(.horizontal, Metrics.gutterOnboarding)
+                    .padding(.bottom, 12)
+                }
 
-                    if store.traitsOpen {
-                        traitPanel
+                HStack(alignment: .center) {
+                    Button {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: Metrics.fade)) {
+                            store.traitsOpen.toggle()
+                        }
+                        if store.traitsOpen {
+                            Task { @MainActor in
+                                try? await Task.sleep(nanoseconds: 120_000_000)
+                                withAnimation(reduceMotion ? nil : .easeOut(duration: Metrics.fade)) {
+                                    scroller.scrollTo("trait-panel", anchor: .bottom)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(store.traitsOpen ? "收起细调" : "细调性格")
+                                .font(Typo.sans(13))
+                            Icons.chevronDown(size: IconSize.sm, color: Palette.ink3)
+                                .rotationEffect(.degrees(store.traitsOpen ? 180 : 0))
+                        }
+                        .foregroundStyle(Palette.ink3)
+                        .frame(minHeight: Metrics.minTap)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(PressScaleStyle())
+                    .accessibilityValue(store.traitsOpen ? "已展开" : "已收起")
+
+                    Spacer(minLength: 16)
+                    OnboardingNextButton { store.onboardingNext() }
                 }
                 .padding(.horizontal, Metrics.gutterOnboarding)
+                .padding(.top, 14)
+                .padding(.bottom, max(insets.bottom, 16) + 22)
             }
-
-            HStack(alignment: .center) {
-                Button {
-                    withAnimation(.easeOut(duration: Metrics.fade)) { store.traitsOpen.toggle() }
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(store.traitsOpen ? "收起细调" : "细调性格")
-                            .font(Typo.sans(13))
-                        Icons.chevronDown(size: IconSize.sm, color: Palette.ink3)
-                            .rotationEffect(.degrees(store.traitsOpen ? 180 : 0))
-                    }
-                    .foregroundStyle(Palette.ink3)
-                    .frame(minHeight: Metrics.minTap)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(PressScaleStyle())
-                .accessibilityValue(store.traitsOpen ? "已展开" : "已收起")
-
-                Spacer(minLength: 16)
-                OnboardingNextButton { store.onboardingNext() }
-            }
-            .padding(.horizontal, Metrics.gutterOnboarding)
-            .padding(.top, 16)
-            .padding(.bottom, 44)
+            .sensoryFeedback(.selection, trigger: selectionTicks)
         }
     }
 
@@ -94,7 +112,14 @@ struct TemperamentStep: View {
         )
         .shadow(color: Palette.shadow.opacity(selected ? 1 : 0), radius: 10, y: 4)
         .contentShape(Rectangle())
-        .onTapGesture { store.temperament = preset }
+        .onTapGesture {
+            if store.temperament != preset {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: Metrics.fadeFast)) {
+                    store.temperament = preset
+                }
+                selectionTicks += 1
+            }
+        }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
@@ -127,9 +152,10 @@ struct TemperamentStep: View {
                                 // 6pt 太薄点不中，热区往外扩到最小点按高度。
                                 .contentShape(Rectangle().inset(by: -18))
                                 .onTapGesture {
-                                    withAnimation(.easeOut(duration: Metrics.fadeFast)) {
+                                    withAnimation(reduceMotion ? nil : .easeOut(duration: Metrics.fadeFast)) {
                                         store.traitLevels[trait] = index
                                     }
+                                    selectionTicks += 1
                                 }
                                 .accessibilityLabel("\(trait.name) \(Trait.levelNames[index])")
                                 .accessibilityAddTraits(

@@ -29,7 +29,9 @@ final class WorldEngine: ObservableObject {
     private var runtimeUnsocial = false
     var frameChanged: ((Double) -> Void)?
     private var displayLink: CADisplayLink?
+    private var slowTimer: Timer?
     private var clockTarget: WorldClockTarget?
+    private static let isoFormatter = ISO8601DateFormatter()
     private var lastTick = ProcessInfo.processInfo.systemUptime
     private var foreground = true
     private var onHome = true
@@ -49,10 +51,15 @@ final class WorldEngine: ObservableObject {
         // v5 树窝帧不齐就整段退回 v4，时长和动作名一起换，不混用。
         uses3D = V2Vault.load() != nil || UserDefaults.standard.string(forKey: "world") != "2d"
         yard3D = uses3D ? YardRuntime() : nil
-        if !uses3D { WorldInteraction.useV5 = CatActionCatalog.shared.hasV5 }
-        let loaded = Self.load()
-        scene=loaded.0;loadError=loaded.1
-        simulation=WorldSimulation(scene:loaded.0)
+        if uses3D {
+            scene = Self.minimal3DScene()
+            loadError = nil
+        } else {
+            WorldInteraction.useV5 = CatActionCatalog.shared.hasV5
+            let loaded = Self.load()
+            scene = loaded.0; loadError = loaded.1
+        }
+        simulation=WorldSimulation(scene:scene)
         if uses3D, let goal = YardRuntime.savedGoal, let index = YardIntent.places.firstIndex(of: goal) { intent3D.choose(index) }
         yard3D?.onState = { [weak self] message in self?.observe3D(message) }
         yard3D?.onUnavailable = { [weak self] reason in
@@ -60,13 +67,55 @@ final class WorldEngine: ObservableObject {
             sharedRendererLost?()
             intent3D.unavailable(reason); interruptAgentMove(reason: "world_unavailable"); notifyState()
         }
-        let target=WorldClockTarget { [weak self] in self?.advance() }
-        clockTarget=target
-        let link=CADisplayLink(target:target,selector:#selector(WorldClockTarget.fire))
-        link.preferredFrameRateRange=CAFrameRateRange(minimum:30,maximum:60,preferred:60)
-        link.add(to:.main,forMode:.common);displayLink=link
+        if uses3D {
+            startSlowTimerIfNeeded()
+        } else {
+            let target=WorldClockTarget { [weak self] in self?.advance() }
+            clockTarget=target
+            let link=CADisplayLink(target:target,selector:#selector(WorldClockTarget.fire))
+            link.preferredFrameRateRange=CAFrameRateRange(minimum:30,maximum:60,preferred:60)
+            link.add(to:.main,forMode:.common);displayLink=link
+        }
     }
-    deinit {displayLink?.invalidate()}
+    deinit {
+        displayLink?.invalidate()
+        slowTimer?.invalidate()
+    }
+    private func startSlowTimerIfNeeded() {
+        guard uses3D, foreground, worldEnabled, slowTimer == nil else { return }
+        let timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.advance() }
+        }
+        timer.tolerance = 0.1
+        slowTimer = timer
+    }
+    private func stopSlowTimer() {
+        slowTimer?.invalidate()
+        slowTimer = nil
+    }
+    /// 3D 主线只需要 6 处地点的 id/name，避免冷启动时主线程同步解析 2D 场景 JSON 与扫描 33 张 2D PNG。
+    private static func minimal3DScene() -> WorldScene {
+        let dests: [WorldScene.Destination] = Location.all.enumerated().map { idx, loc in
+            WorldScene.Destination(
+                id: YardIntent.places.indices.contains(idx) ? YardIntent.places[idx] : loc.id.rawValue,
+                name: loc.name,
+                node: "n\(idx)",
+                facingRight: true,
+                idle: "blinkLook",
+                contact: nil,
+                cameraX: Double(idx) / 5.0
+            )
+        }
+        let nodes = dests.enumerated().map { idx, d in
+            WorldScene.Node(id: d.node, point: WorldPoint(x: Double(idx) / 5.0, y: 0.5))
+        }
+        return WorldScene(
+            version: 4, width: 1600, height: 900, tiles: [], objects: [],
+            nodes: nodes, edges: [], obstacles: [], destinations: dests,
+            nestSupport: nil, nestPivot: nil, railSupport: nil,
+            waterContact: nil, waterOutline: nil, bowlHit: nil
+        )
+    }
     private static func load() -> (WorldScene,String?) {
         var errorMessage: String?
         for asset in ["world-scene-v4","world-scene-v3","world-scene-v2","world-scene-fallback"] {
@@ -85,8 +134,10 @@ final class WorldEngine: ObservableObject {
     }
     private func advance() {
         let now=ProcessInfo.processInfo.systemUptime
-        let dt=now-lastTick;lastTick=now
-        guard foreground,worldEnabled,dt<0.5 else {return}
+        let rawDt=now-lastTick;lastTick=now
+        guard foreground,worldEnabled else {return}
+        let dt = uses3D ? min(2.0, max(0, rawDt)) : rawDt
+        if !uses3D, dt >= 0.5 { return }
         if onHome || uses3D { frameChanged?(dt) }
         guard !manuallyPaused else {return}
         let start=ProcessInfo.processInfo.systemUptime
@@ -304,7 +355,11 @@ final class WorldEngine: ObservableObject {
     }
     func setVisibility(home:Bool,foreground:Bool,enabled:Bool = true) {
         onHome=home;self.foreground=foreground;worldEnabled=enabled
-        displayLink?.isPaused = !enabled || !foreground
+        if uses3D {
+            if enabled && foreground { startSlowTimerIfNeeded() } else { stopSlowTimer() }
+        } else {
+            displayLink?.isPaused = !enabled || !foreground
+        }
         simulation.setPaused(!enabled || !foreground || manuallyPaused)
         yard3D?.setActive(home && enabled && foreground && !manuallyPaused)
         lastTick=ProcessInfo.processInfo.systemUptime
@@ -373,7 +428,7 @@ final class WorldEngine: ObservableObject {
             if intent3D.current != previousPlace {
                 yard.placesToday = Array((yard.placesToday + [scene.destinations[intent3D.current].name]).suffix(40))
             }
-            if intent3D.drinkCount != previousDrinks { yard.lastDrinkAt = ISO8601DateFormatter().string(from: Date()) }
+            if intent3D.drinkCount != previousDrinks { yard.lastDrinkAt = Self.isoFormatter.string(from: Date()) }
         }
         if message["settled"] as? Bool == true, let command = activeAgentCommand,
            scene.destinations[intent3D.target].id == command.destinationId,

@@ -23,6 +23,17 @@ struct BackendConfig: Equatable {
     var accountID: String? = nil
     var pairedHost: PairedHost? = nil
     var isRemote: Bool { mode != .mock }
+    var isCloudV3: Bool { mode == .cloudV3 }
+    /// 旧版单人局域网 v1 后端（仅保留本地调试/兼容，不应对 Cloud V3 暴露 v1 失效入口）。
+    var isLegacyRemote: Bool { mode == .local || mode == .paired }
+    /// 云端小院入口只在 DEBUG 开放：生产 Sign in with Apple 与邮箱验证尚未接入，Release 用户会走进只有测试登录的死路。
+    static var cloudV3EntryEnabled: Bool {
+        #if DEBUG
+        return true
+        #else
+        return false
+        #endif
+    }
     var storageIdentity: String {
         if let pairedHost, mode == .paired { return pairedHost.storageIdentity }
         if mode == .cloudV3 {

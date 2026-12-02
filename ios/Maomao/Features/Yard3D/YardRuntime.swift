@@ -32,6 +32,7 @@ final class YardRuntime {
     private var coverContext = ""
     private var watchdog: Task<Void, Never>?
     private var startupWatchdog = YardStartupWatchdog()
+    private var lastSnapshotPersistAt: TimeInterval = 0
     private static let snapshotKey = "maomao.yard3d.snapshot.v1"
 
     static var savedGoal: String? {
@@ -47,6 +48,10 @@ final class YardRuntime {
             updateActivity()
         }
     }
+    deinit {
+        coverTask?.cancel()
+        watchdog?.cancel()
+    }
     func start(intent: YardIntent.Request, slot: String, weather: String) {
         guard !started, !shared || web.sharedWorld != nil else { return }
         started = true
@@ -60,11 +65,22 @@ final class YardRuntime {
         }
         var query: [String: String] = ["home": "1", "composition": "1", "dpr": "1.5", "msaa": "0", "fps": "60", "time": slot, "weather": weather]
         #if DEBUG
-        query["review"] = "1"
+        if ProcessInfo.processInfo.arguments.contains("-yardReview") {
+            query["review"] = "1"
+        }
         #endif
         web.load(runID: UUID().uuidString, query: query, active: active)
         armWatchdog()
     }
+    func stop() {
+        started = false
+        coverTask?.cancel(); coverTask = nil
+        watchdog?.cancel(); watchdog = nil
+        startupWatchdog.cancel()
+        web.stop()
+        lastFacts = ""; lastAtmosphere = ""; coverContext = ""
+    }
+
     func setSharedMode(_ value: Bool, reset: Bool = false) {
         guard shared != value || reset else { return }
         shared = value; started = false; sharedWater = nil; pageReuseID = UUID()
@@ -188,8 +204,15 @@ final class YardRuntime {
         if type == "restored", let before = beforeRecovery, let after = message["snapshot"] as? [String: Any] {
             recovery.append(["before": before, "after": after]); beforeRecovery = nil
         }
-        if !shared, let state = message["snapshot"] as? [String: Any], let data = try? JSONSerialization.data(withJSONObject: state) {
-            UserDefaults.standard.set(data, forKey: Self.snapshotKey)
+        if !shared, let state = message["snapshot"] as? [String: Any] {
+            let now = ProcessInfo.processInfo.systemUptime
+            let urgent = type == "paused" || type == "restored" || type == "visualReady" || type == "processTerminated"
+            if urgent || now - lastSnapshotPersistAt >= 5 {
+                lastSnapshotPersistAt = now
+                if let data = try? JSONSerialization.data(withJSONObject: state) {
+                    UserDefaults.standard.set(data, forKey: Self.snapshotKey)
+                }
+            }
         }
         switch type {
         case "ready", "startupProgress":

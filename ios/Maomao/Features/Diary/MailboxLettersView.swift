@@ -36,8 +36,8 @@ struct MailboxLettersView: View {
                 readError = nil
                 await work.refresh()
             }
-        } else if store.backend.isRemote {
-            section(title: "团子留的信", error: store.inboxError, loading: false, empty: store.mailboxLetters.isEmpty) {
+        } else if store.backend.isLegacyRemote {
+            section(title: "\(store.catName)留的信", error: store.inboxError, loading: false, empty: store.mailboxLetters.isEmpty) {
                 store.refreshInbox()
             } letters: {
                 ForEach(store.mailboxLetters) { letter in

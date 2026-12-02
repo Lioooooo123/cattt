@@ -3,6 +3,11 @@ import Foundation
 
 extension AppStore {
     private static let cloudV3DeviceIDKey = "maomao.cloudV3.deviceId"
+    private static let cloudV3TimeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f
+    }()
 
     var cloudV3DeviceID: String {
         let defaults = UserDefaults.standard
@@ -25,6 +30,7 @@ extension AppStore {
         cloudV3InviteCode = ""
         cloudV3KeyMask = nil
         cloudV3ReportedErrors = []
+        cloudV3LastProjectedDataVersion = .max
         isEnqueuingCloudV3Message = false
         isEnqueuingCloudV3Diary = false
         messages = []
@@ -100,6 +106,7 @@ extension AppStore {
                     guard self.cloudV3 === bridge else { return }
                     self.applyCloudV3Snapshot(from: bridge)
                     self.syncCloudV3Scene()
+                    self.fetchCloudV3ByokStatus()
                     self.backendStatus = "云端小院已连接"
                 } catch CloudError.forbidden {
                     guard self.cloudV3 === bridge else { return }
@@ -156,6 +163,36 @@ extension AppStore {
         }
     }
 
+    func setCloudV3Endpoint(_ urlString: String) -> Bool {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              ["http", "https"].contains(scheme),
+              url.host != nil else {
+            backendStatus = "地址格式不对，请以 https:// 或 http:// 开头"
+            return false
+        }
+        let canonical = CloudEndpointKey.canonical(url)
+        let normalized = URL(string: canonical) ?? url
+        if backend.mode != .cloudV3 || CloudEndpointKey.canonical(backend.baseURL) != canonical {
+            backend.mode = .cloudV3
+            backend.baseURL = normalized
+            connectCloudV3()
+        }
+        return true
+    }
+
+    func fetchCloudV3ByokStatus() {
+        guard let bridge = cloudV3, bridge.session.signedIn, !bridge.session.needsHousehold else { return }
+        Task { @MainActor [weak self, weak bridge] in
+            guard let self, let bridge, self.cloudV3 === bridge else { return }
+            if let status = try? await bridge.session.api.byok() {
+                guard self.cloudV3 === bridge else { return }
+                self.cloudV3KeyMask = status.keyMask
+            }
+        }
+    }
+
     func probeCloudV3Health() {
         if cloudV3 == nil { connectCloudV3() }
         guard let bridge = cloudV3 else { return }
@@ -193,6 +230,7 @@ extension AppStore {
                     guard self.cloudV3 === bridge else { return }
                     self.applyCloudV3Snapshot(from: bridge)
                     self.syncCloudV3Scene()
+                    self.fetchCloudV3ByokStatus()
                     self.backendStatus = "云端小院已连接"
                 } catch CloudError.forbidden {
                     guard self.cloudV3 === bridge else { return }
@@ -659,10 +697,9 @@ extension AppStore {
             var waitingNow = false
             var mapped: [ChatMessage] = []
             for item in projected {
-                var displayText = item.content
-                if !item.isCat, isGroup, item.senderMemberId != session.currentUserId, item.senderName != "我" {
-                    displayText = "[\(item.senderName)] \(item.content)"
-                }
+                let displayText = item.content
+                let partnerName = (!item.isCat && isGroup && item.senderMemberId != session.currentUserId && item.senderName != "我")
+                    ? item.senderName : nil
                 let state: ChatMessage.State
                 switch item.status {
                 case .sending:
@@ -694,7 +731,8 @@ extension AppStore {
                         text: displayText,
                         state: state,
                         serverID: item.isPending ? nil : item.id,
-                        clientMessageID: item.clientOpId
+                        clientMessageID: item.clientOpId,
+                        partnerName: partnerName
                     )
                 )
             }
@@ -708,9 +746,13 @@ extension AppStore {
             hasEarlierMessages = false
         }
 
+        // Only re-project diaries & rebuild DiaryReadIndex when authoritative snapshot/pendingOps changed.
+        // Pure streaming text deltas (`streamVersion` only) skip diary projection completely.
+        guard session.dataVersion != cloudV3LastProjectedDataVersion else { return }
+        cloudV3LastProjectedDataVersion = session.dataVersion
+
         // Project cloud diaries + pending diary writes + cat diaries with authoritative `date_key`.
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm"
+        let formatter = Self.cloudV3TimeFormatter
         let projectedDiaries = CloudProjection.diaries(
             snapshot: snapshot,
             pendingOps: session.pendingOps

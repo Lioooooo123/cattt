@@ -62,7 +62,7 @@ private struct PortraitPlayback: UIViewRepresentable {
                     while !Task.isCancelled {
                         let look = review ? blinks % 2 == 1 : blinks >= nextLook
                         // 利用原有动作间留白准备下一段，共享任务避免多处头像重复解码。
-                        let preparation = look ? PortraitFrames.look : PortraitFrames.blink
+                        let preparation = PortraitFrames.shared.task(for: look ? .look : .blink)
                         try await Task.sleep(for: .seconds(pause))
                         let frames = await preparation.value
                         try Task.checkCancellation()
@@ -106,20 +106,68 @@ private final class PortraitImageView: UIImageView {
     override var intrinsicContentSize: CGSize { .zero }
 }
 
-/// 多处头像共享同一组异步准备的图，不为每条聊天消息各存一份。
-@MainActor private enum PortraitFrames {
+/// 多处头像共享同一组异步准备的图，不为每条聊天消息各存一份；
+/// 退后台或收到系统内存警告时主动释放 73 帧 look 序列，控制常驻位图内存。
+@MainActor private final class PortraitFrames {
+    enum Clip {
+        case blink, look
+        var name: String { self == .blink ? "blink" : "look" }
+        var count: Int { self == .blink ? 10 : 73 }
+    }
+
+    static let shared = PortraitFrames()
     static let rest = UIImage(named: "avatar-motion-blink-00") ?? UIImage(named: "tuanzi-ui-portrait")
-    static let blink = Task { await load("blink", count: 10) }
-    static let look = Task { await load("look", count: 73) }
+
+    private var blinkTask: Task<[UIImage], Never>?
+    private var lookTask: Task<[UIImage], Never>?
+    private var observers: [NSObjectProtocol] = []
+
+    private init() {
+        let nc = NotificationCenter.default
+        observers.append(nc.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.purge(all: true) }
+        })
+        observers.append(nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.purge(all: false) }
+        })
+    }
+
+    func task(for clip: Clip) -> Task<[UIImage], Never> {
+        switch clip {
+        case .blink:
+            if let blinkTask { return blinkTask }
+            let created = Task { await Self.load(clip.name, count: clip.count) }
+            blinkTask = created
+            return created
+        case .look:
+            if let lookTask { return lookTask }
+            let created = Task { await Self.load(clip.name, count: clip.count) }
+            lookTask = created
+            return created
+        }
+    }
+
+    private func purge(all: Bool) {
+        lookTask?.cancel()
+        lookTask = nil
+        if all {
+            blinkTask?.cancel()
+            blinkTask = nil
+        }
+    }
+
     private static func load(_ kind: String, count: Int) async -> [UIImage] {
         #if DEBUG
         let started = ProcessInfo.processInfo.systemUptime
         var preparedCount = 0
         #endif
         var frames: [UIImage] = []
+        frames.reserveCapacity(count)
         for index in 0..<count {
+            if Task.isCancelled { return [] }
             guard let image = UIImage(named: String(format: "avatar-motion-%@-%02d", kind, index)) else { continue }
             // 系统在后台解码；逐张等待，不为一组帧创建大量并发解码工作。
+            // 不降采样：「我的」页头像 140pt，@3x 要 420px，源图 256px 已是上限，再降会糊且与静止帧对不上。
             let prepared = await image.byPreparingForDisplay()
             frames.append(prepared ?? image)
             #if DEBUG

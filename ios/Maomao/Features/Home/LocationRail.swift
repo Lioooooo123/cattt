@@ -8,6 +8,8 @@ import UIKit
 /// 六个圆是一组玻璃（iOS 26 放进同一个容器，折射连贯）；选中的那颗上珊瑚色。
 struct LocationRail: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.screenInsets) private var insets
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let dotSize: CGFloat = 34
     private let gap: CGFloat = 14
@@ -23,9 +25,10 @@ struct LocationRail: View {
         }
         .yardControl("rail")
         .padding(.leading, 12)
-        .padding(.top, 196)
-        .animation(.easeOut(duration: Metrics.fadeFast), value: store.viewedIndex)
-        .animation(.easeOut(duration: Metrics.fadeFast), value: store.catIndex)
+        // 结合顶部安全区自适应，避免在小屏机型上向下逼近底部控件。
+        .padding(.top, max(124, insets.top + 112))
+        .animation(reduceMotion ? nil : .easeOut(duration: Metrics.fadeFast), value: store.viewedIndex)
+        .animation(reduceMotion ? nil : .easeOut(duration: Metrics.fadeFast), value: store.catIndex)
     }
 
     /// 竖线只画在首尾图标的圆心之间，两端不出头。
@@ -62,15 +65,16 @@ struct LocationRail: View {
                 }
             }
             .frame(width: dotSize, height: dotSize)
-            .contentShape(Circle())
+            // 视觉保持 34pt 轻巧圆点，热区扩到 44pt。
+            .contentShape(Rectangle().inset(by: -5))
         }
         .buttonStyle(PressScaleStyle())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(hasCat ? "\(location.name)，团子在这里" : location.name)
+        .accessibilityLabel(hasCat ? "\(location.name)，\(store.catName)在这里" : location.name)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .contextMenu {
             if let bridge = store.v2World, bridge.canSubmit {
-                Button("请团子来这里") {
+                Button("请\(store.catName)来这里") {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     bridge.request(destination: YardIntent.places[index], activity: nil)
                 }

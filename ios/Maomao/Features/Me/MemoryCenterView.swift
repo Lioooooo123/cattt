@@ -75,7 +75,7 @@ struct MemoryCenterView: View {
 
     private func page<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22, content: content)
+            LazyVStack(alignment: .leading, spacing: 22, content: content)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(24)
         }
         .background { PageBackground().ignoresSafeArea() }

@@ -24,10 +24,17 @@ struct APITicket: Decodable, Identifiable {
         }
     }
     var date: Date? { dueAt.flatMap(Self.parseDate) }
+    private static let isoLock = NSLock()
+    private static let isoFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let isoPlain = ISO8601DateFormatter()
     static func parseDate(_ value: String) -> Date? {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.date(from: value) ?? ISO8601DateFormatter().date(from: value)
+        isoLock.lock()
+        defer { isoLock.unlock() }
+        return isoFractional.date(from: value) ?? isoPlain.date(from: value)
     }
 }
 

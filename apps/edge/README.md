@@ -24,11 +24,11 @@ done
 本地 `.dev.vars` 放置 `JWT_SECRET`、`CATTT_KEK_V1`。前者使用高熵随机签名密钥（至少 32 字节），后者为 32 字节随机数的 Base64 编码，可用 `openssl rand -base64 32` 生成。仅本地测试可打开 `TEST_EMAIL_LOGIN=1`。首次本地启动前需对同一个本地 D1 占位 ID（`00000000-0000-0000-0000-000000000000`）应用迁移并启动开发服务，避免受外部 `CATTT_D1_ID` 环境变量干扰：
 
 ```sh
-pnpm exec wrangler d1 migrations apply cattt-control --local
+CATTT_D1_ID=00000000-0000-0000-0000-000000000000 pnpm exec wrangler d1 migrations apply cattt-control --local --persist-to .cloudflare/state
 CATTT_D1_ID=00000000-0000-0000-0000-000000000000 pnpm exec cf dev
 ```
 
-启动后可通过开发端口调用 `/healthz` 和 `/api`；模拟传输的本地集成验收用 `pnpm test`，无凭证构建检查用 `pnpm exec cf build`。
+`cf dev` 的本地状态在 `.cloudflare/state`（不是 wrangler 默认的 `.wrangler/state`），迁移必须写到同一处，否则首次登录会因缺表返回 500。启动后可通过开发端口调用 `/healthz` 和 `/api`；模拟传输的本地集成验收用 `pnpm test`，无凭证构建检查用 `pnpm exec cf build`。
 
 ## 生产配置与发布
 

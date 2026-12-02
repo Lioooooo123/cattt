@@ -21,3 +21,8 @@ export * from "./world/behavior";
 export * from "./world/yard";
 export { refreshProfileCards } from "./memory/profile-cards";
 export { workflowSnapshot } from "./household/publication";
+export * from "./storage/web-requests";
+export * from "./web/types";
+export * from "./web/deepseek";
+export * from "./web/guard";
+export * from "./web/quota";

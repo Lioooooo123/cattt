@@ -206,6 +206,7 @@ const statements = [
     allow_proactive INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS attention_daily(member_id TEXT, day TEXT, speaks INTEGER NOT NULL DEFAULT 0,
     pushes INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(member_id,day))`,
+  `CREATE TABLE IF NOT EXISTS yard_action_ops(member_id TEXT NOT NULL, op_key TEXT NOT NULL, response_json TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(member_id,op_key))`,
 ];
 export function applyHouseholdMigrations(db: SqlDriver) {
   db.transaction(() => {

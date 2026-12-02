@@ -389,17 +389,35 @@ export class HouseholdDO extends DurableObject<Env> {
           : action.type === "invite_seat"
             ? { ...action, memberId: c.var.member }
             : action;
+      const key = c.req.header("Idempotency-Key");
       const intent = this.db.transaction(() => {
+        const replay = key
+          ? this.db.queryOne<{ response_json: string }>(
+              "SELECT response_json FROM yard_action_ops WHERE member_id=? AND op_key=?",
+              [c.var.member, key],
+            )
+          : null;
+        if (replay) return JSON.parse(replay.response_json);
         const result = this.advance(false, interaction);
-        if (interaction) {
-          const actionId = c.req.header("Idempotency-Key") || uuidv7(clock);
+        if (interaction)
           recordForPartner(
             this.db,
             clock,
             c.var.member,
-            `yard:${c.var.member}:${actionId}:1`,
+            `yard:${c.var.member}:${key || uuidv7(clock)}:1`,
             interaction,
           );
+        if (key) {
+          const now = clock.now();
+          this.db.exec("DELETE FROM yard_action_ops WHERE created_at<?", [
+            now - 86400000,
+          ]);
+          this.db.exec("INSERT INTO yard_action_ops VALUES(?,?,?,?)", [
+            c.var.member,
+            key,
+            JSON.stringify(result),
+            now,
+          ]);
         }
         return result;
       });

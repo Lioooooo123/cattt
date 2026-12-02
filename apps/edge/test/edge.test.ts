@@ -1635,4 +1635,23 @@ it("转告单轮只读授权来源，提醒零模型直发", async () => {
         .one().n,
     ).toBe(1);
   });
+it("院子动作按 Idempotency-Key 重放时不重复推进状态与伴侣事件", async () => {
+  const h = await home();
+  const rows = (sql: string) =>
+    runInDurableObject(h.stub, (_, s) => s.storage.sql.exec(sql).toArray());
+  await json(api("settings", h.b.accessToken, { allowProactive: true }, "PUT"));
+  const act = () =>
+    json(
+      api("yard/action", h.a.accessToken, { type: "pour_water" }, "POST", {
+        "Idempotency-Key": "op-1",
+      }),
+    );
+  const first = await act();
+  const before = await rows("SELECT value_json FROM soul_state");
+  expect(await act()).toEqual(first);
+  expect(await rows("SELECT value_json FROM soul_state")).toEqual(before);
+  expect(
+    await rows("SELECT count(*) n FROM agent_events WHERE source='partner_action'"),
+  ).toEqual([{ n: 1 }]);
+  expect(await rows("SELECT count(*) n FROM yard_action_ops")).toEqual([{ n: 1 }]);
 });

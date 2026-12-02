@@ -491,6 +491,7 @@ export class HouseholdService {
     this.db.transaction(() => {
       assertViewer(this.db, { viewerMemberId: viewer, scope: "dm" });
       const now = this.clock.now();
+      this.db.exec("DELETE FROM yard_action_ops WHERE member_id=?", [viewer]);
       this.db.exec(
         "DELETE FROM agent_events WHERE member_id=? OR json_extract(payload_json,'$.actor')=?",
         [viewer, viewer],

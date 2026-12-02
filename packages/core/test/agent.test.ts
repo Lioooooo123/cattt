@@ -556,7 +556,7 @@ test("模型连续调工具时，第五轮不再提供工具，逼出最终答�
       seen.push(options.tools);
       return options.tools
         ? { text: "", calls: [call(String(seen.length), "search")] }
-        : { text: "没找到相关内容", calls: [] };
+        : (options.delta("没找到相关内容"), { text: "没找到相关内容", calls: [] });
     },
     messages: [],
     definitions: [{ type: "function", function: { name: "search" } }],

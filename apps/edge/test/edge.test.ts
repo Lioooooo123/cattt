@@ -9,11 +9,23 @@ import {
 import { beforeAll, it, expect } from "vitest";
 import { dispatchTicket, applyExtraction, systemClock } from "@cattt/core";
 import { DoSqlDriver } from "../src/do/sql-driver";
+import {
+  base64url,
+  decodeBase64Url,
+  encodedJson,
+  issueAppleNonce,
+  verifyAppleNonce,
+} from "../src/auth/jwt";
+import {
+  resetAppleJwksCache,
+  verifyAppleIdentityToken,
+} from "../src/auth/apple";
 import type { Env } from "../src/env";
 declare global {
   namespace Cloudflare {
     interface Env extends EdgeBindings {
       MIGRATIONS: D1Migration[];
+      APPLE_TEST_PRIVATE_JWK: string;
     }
   }
 }
@@ -703,4 +715,511 @@ it("聊天工具从当前成员和会话建约定并重排 Alarm", async () => {
   expect(
     await runInDurableObject(h.stub, (_, s) => s.storage.getAlarm()),
   ).toBeGreaterThan(0);
+});
+
+async function signAppleJwt(
+  privateJwk: JsonWebKey,
+  header: Record<string, unknown>,
+  claims: Record<string, unknown>,
+) {
+  const key = await crypto.subtle.importKey(
+    "jwk",
+    privateJwk,
+    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const input = `${encodedJson(header)}.${encodedJson(claims)}`;
+  const sig = new Uint8Array(
+    await crypto.subtle.sign(
+      "RSASSA-PKCS1-v1_5",
+      key,
+      new TextEncoder().encode(input),
+    ),
+  );
+  return `${input}.${base64url(sig)}`;
+}
+
+it("healthz 免鉴权返回正常状态", async () => {
+  const res = await SELF.fetch("https://cattt.test/healthz");
+  expect(res.status).toBe(200);
+  expect(await res.json()).toEqual({ ok: true, service: "cattt-edge" });
+});
+
+it("内置 Sign in with Apple 无状态 HMAC nonce、防重放并精确覆盖边界负例", async () => {
+  const priv = JSON.parse(env.APPLE_TEST_PRIVATE_JWK) as JsonWebKey;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const issueNonce = () =>
+    json<{ nonce: string; nonceHash: string; expiresAt: number }>(
+      api("auth/apple/nonce", "", {}),
+    );
+
+  // Issuing nonces must NOT write to D1
+  const countBefore = await env.DB.prepare(
+    "SELECT COUNT(*) n FROM auth_nonces",
+  ).first<{ n: number }>();
+  const n1 = await issueNonce();
+  const countAfterIssue = await env.DB.prepare(
+    "SELECT COUNT(*) n FROM auth_nonces",
+  ).first<{ n: number }>();
+  expect(countAfterIssue?.n).toBe(countBefore?.n);
+
+  const token1 = await signAppleJwt(
+    priv,
+    { alg: "RS256", kid: "apple-key-1" },
+    {
+      iss: "https://appleid.apple.com",
+      aud: "com.maomao.app",
+      sub: "apple-sub-001",
+      iat: nowSec - 5,
+      exp: nowSec + 600,
+      nonce: n1.nonceHash,
+    },
+  );
+  // Missing nonce or forged nonce is rejected with 0 D1 writes
+  expect(
+    (
+      await api("auth/login", "", {
+        identityToken: token1,
+        deviceId: "iphone-1",
+      })
+    ).status,
+  ).toBe(401);
+  expect(
+    (
+      await api("auth/login", "", {
+        identityToken: token1,
+        nonce: n1.nonce.slice(0, -4) + "AAAA",
+        deviceId: "iphone-1",
+      })
+    ).status,
+  ).toBe(401);
+  expect(
+    (await env.DB.prepare("SELECT COUNT(*) n FROM auth_nonces").first<{ n: number }>())
+      ?.n,
+  ).toBe(countBefore?.n);
+
+  const first = await json<{ userId: string; accessToken: string }>(
+    api("auth/login", "", {
+      identityToken: token1,
+      nonce: n1.nonce,
+      deviceId: "iphone-1",
+      nickname: "苹果猫",
+    }),
+  );
+
+  // Replaying the exact same token + nonce MUST be rejected
+  expect(
+    (
+      await api("auth/login", "", {
+        identityToken: token1,
+        nonce: n1.nonce,
+        deviceId: "iphone-2",
+        nickname: "苹果猫",
+      })
+    ).status,
+  ).toBe(401);
+
+  // A second independent login with a fresh nonce & token maps to the same userId
+  const n2 = await issueNonce();
+  const token2 = await signAppleJwt(
+    priv,
+    { alg: "RS256", kid: "apple-key-1" },
+    {
+      iss: "https://appleid.apple.com",
+      aud: "com.maomao.mac",
+      sub: "apple-sub-001",
+      iat: nowSec,
+      exp: nowSec + 600,
+      nonce: n2.nonceHash,
+    },
+  );
+  const second = await json<{ userId: string }>(
+    api("auth/login", "", {
+      identityToken: token2,
+      nonce: n2.nonce,
+      deviceId: "mac-1",
+      nickname: "苹果猫",
+    }),
+  );
+  expect(second.userId).toBe(first.userId);
+
+  // Negative cases: each builds a token with its OWN matching unconsumed nonce,
+  // mutating ONLY the single field under test so nothing passes by accident.
+  const builders: ((nonceHash: string) => Promise<string>)[] = [
+    // wrong aud
+    (nh) =>
+      signAppleJwt(
+        priv,
+        { alg: "RS256", kid: "apple-key-1" },
+        {
+          iss: "https://appleid.apple.com",
+          aud: "com.other.app",
+          sub: "apple-sub-001",
+          iat: nowSec,
+          exp: nowSec + 600,
+          nonce: nh,
+        },
+      ),
+    // wrong iss
+    (nh) =>
+      signAppleJwt(
+        priv,
+        { alg: "RS256", kid: "apple-key-1" },
+        {
+          iss: "https://evil.example.com",
+          aud: "com.maomao.app",
+          sub: "apple-sub-001",
+          iat: nowSec,
+          exp: nowSec + 600,
+          nonce: nh,
+        },
+      ),
+    // wrong alg
+    (nh) =>
+      signAppleJwt(
+        priv,
+        { alg: "HS256", kid: "apple-key-1" },
+        {
+          iss: "https://appleid.apple.com",
+          aud: "com.maomao.app",
+          sub: "apple-sub-001",
+          iat: nowSec,
+          exp: nowSec + 600,
+          nonce: nh,
+        },
+      ),
+    // expired exp
+    (nh) =>
+      signAppleJwt(
+        priv,
+        { alg: "RS256", kid: "apple-key-1" },
+        {
+          iss: "https://appleid.apple.com",
+          aud: "com.maomao.app",
+          sub: "apple-sub-001",
+          iat: nowSec - 600,
+          exp: nowSec - 10,
+          nonce: nh,
+        },
+      ),
+    // future iat
+    (nh) =>
+      signAppleJwt(
+        priv,
+        { alg: "RS256", kid: "apple-key-1" },
+        {
+          iss: "https://appleid.apple.com",
+          aud: "com.maomao.app",
+          sub: "apple-sub-001",
+          iat: nowSec + 300,
+          exp: nowSec + 900,
+          nonce: nh,
+        },
+      ),
+    // future nbf
+    (nh) =>
+      signAppleJwt(
+        priv,
+        { alg: "RS256", kid: "apple-key-1" },
+        {
+          iss: "https://appleid.apple.com",
+          aud: "com.maomao.app",
+          sub: "apple-sub-001",
+          iat: nowSec,
+          nbf: nowSec + 300,
+          exp: nowSec + 900,
+          nonce: nh,
+        },
+      ),
+    // tampered signature: flip an actual decoded signature byte (never trailing base64url padding bits)
+    async (nh) => {
+      const good = await signAppleJwt(
+        priv,
+        { alg: "RS256", kid: "apple-key-1" },
+        {
+          iss: "https://appleid.apple.com",
+          aud: "com.maomao.app",
+          sub: "apple-sub-001",
+          iat: nowSec,
+          exp: nowSec + 600,
+          nonce: nh,
+        },
+      );
+      const parts = good.split(".");
+      const sigBytes = decodeBase64Url(parts[2]);
+      sigBytes[0] ^= 0xff;
+      const mutated = `${parts[0]}.${parts[1]}.${base64url(sigBytes)}`;
+      expect(mutated).not.toBe(good);
+      return mutated;
+    },
+    // non-base64url encoding: keep identical valid signature bytes, only add standard base64 '=' padding
+    async (nh) => {
+      const good = await signAppleJwt(
+        priv,
+        { alg: "RS256", kid: "apple-key-1" },
+        {
+          iss: "https://appleid.apple.com",
+          aud: "com.maomao.app",
+          sub: "apple-sub-001",
+          iat: nowSec,
+          exp: nowSec + 600,
+          nonce: nh,
+        },
+      );
+      const parts = good.split(".");
+      // RSA-2048 signature is 256 bytes -> 342 base64url chars -> standard base64 has "==" padding
+      const paddedSig = parts[2] + "==";
+      expect(paddedSig).not.toBe(parts[2]);
+      return `${parts[0]}.${parts[1]}.${paddedSig}`;
+    },
+  ];
+  for (const build of builders) {
+    const nFresh = await issueNonce();
+    const badToken = await build(nFresh.nonceHash);
+    expect(
+      (
+        await api("auth/login", "", {
+          identityToken: badToken,
+          nonce: nFresh.nonce,
+          deviceId: "iphone-1",
+        })
+      ).status,
+    ).toBe(401);
+  }
+
+  // Nonce valid at request entry that expires DURING the 120ms JWKS fetch is rejected before D1 consumption
+  resetAppleJwksCache(env.APPLE_JWKS_TRANSPORT);
+  const countBeforeMidExp = await env.DB.prepare(
+    "SELECT COUNT(*) n FROM auth_nonces",
+  ).first<{ n: number }>();
+  const midExp = await issueAppleNonce(
+    "local-only-test-signing-secret-32-bytes",
+    Date.now() + 60,
+  );
+  const midExpTok = await signAppleJwt(
+    priv,
+    { alg: "RS256", kid: "apple-key-1" },
+    {
+      iss: "https://appleid.apple.com",
+      aud: "com.maomao.app",
+      sub: "apple-sub-mid-exp",
+      iat: nowSec,
+      exp: nowSec + 600,
+      nonce: midExp.nonceHash,
+    },
+  );
+  // Request starts while midExp is still valid (~60ms left), JWKS fetch takes 120ms -> expired at consumption!
+  expect(
+    await verifyAppleNonce(
+      "local-only-test-signing-secret-32-bytes",
+      midExp.nonce,
+      Date.now(),
+    ),
+  ).not.toBeNull();
+  expect(
+    (
+      await api("auth/login", "", {
+        identityToken: midExpTok,
+        nonce: midExp.nonce,
+        deviceId: "iphone-1",
+      })
+    ).status,
+  ).toBe(401);
+  expect(
+    (await env.DB.prepare("SELECT COUNT(*) n FROM auth_nonces").first<{ n: number }>())
+      ?.n,
+  ).toBe(countBeforeMidExp?.n);
+
+  // Oversized login body rejected before JSON parse with 413
+  expect(
+    (
+      await api("auth/login", "", {
+        identityToken: "x".repeat(20_000),
+        deviceId: "iphone-1",
+      })
+    ).status,
+  ).toBe(413);
+});
+
+it("Apple JWKS 冷启动并发可重试、故障保留旧键至24h停用上限、恢复后淘汰旧键", async () => {
+  const gen = async (kid: string) => {
+    const kp = await crypto.subtle.generateKey(
+      {
+        name: "RSASSA-PKCS1-v1_5",
+        modulusLength: 2048,
+        publicExponent: new Uint8Array([1, 0, 1]),
+        hash: "SHA-256",
+      },
+      true,
+      ["sign", "verify"],
+    );
+    return {
+      pub: {
+        ...(await crypto.subtle.exportKey("jwk", kp.publicKey)),
+        kid,
+        alg: "RS256",
+      },
+      priv: (await crypto.subtle.exportKey("jwk", kp.privateKey)) as JsonWebKey,
+    };
+  };
+  const k1 = await gen("rot-key-1");
+  const k2 = await gen("rot-key-2");
+  let mode: "k1" | "error" | "k2only" = "k1";
+  let fetchCount = 0;
+  let releaseColdFetch: (() => void) | null = null;
+  const transport = {
+    fetch: async () => {
+      fetchCount++;
+      if (releaseColdFetch) {
+        await new Promise<void>((r) => {
+          const prev = releaseColdFetch!;
+          releaseColdFetch = () => {
+            prev();
+            r();
+          };
+        });
+      }
+      if (mode === "error") return new Response("upstream down", { status: 503 });
+      return Response.json({
+        keys: mode === "k1" ? [k1.pub] : [k2.pub],
+      });
+    },
+  } as unknown as Fetcher;
+
+  const t0 = 1_800_000_000_000;
+  const nowSec = Math.floor(t0 / 1000);
+  const nonceHash = "a".repeat(64);
+  const tok1 = await signAppleJwt(
+    k1.priv,
+    { alg: "RS256", kid: "rot-key-1" },
+    {
+      iss: "https://appleid.apple.com",
+      aud: "com.maomao.app",
+      sub: "u-k1",
+      iat: nowSec,
+      exp: nowSec + 48 * 3600,
+      nonce: nonceHash,
+    },
+  );
+  const tok2 = await signAppleJwt(
+    k2.priv,
+    { alg: "RS256", kid: "rot-key-2" },
+    {
+      iss: "https://appleid.apple.com",
+      aud: "com.maomao.app",
+      sub: "u-k2",
+      iat: nowSec,
+      exp: nowSec + 48 * 3600,
+      nonce: nonceHash,
+    },
+  );
+
+  try {
+    // 1. Cold-start concurrent valid logins: 1st fetches & succeeds; 2nd gets retryable jwks_unavailable (not 401/invalid), only 1 upstream fetch
+    let unblock!: () => void;
+    const gate = new Promise<void>((r) => {
+      unblock = r;
+    });
+    releaseColdFetch = () => {};
+    const slowTransport = {
+      fetch: async () => {
+        fetchCount++;
+        await gate;
+        return Response.json({ keys: [k1.pub] });
+      },
+    } as unknown as Fetcher;
+    const p1 = verifyAppleIdentityToken(
+      tok1,
+      "com.maomao.app",
+      nonceHash,
+      slowTransport,
+      t0,
+    );
+    const p2 = verifyAppleIdentityToken(
+      tok1,
+      "com.maomao.app",
+      nonceHash,
+      slowTransport,
+      t0,
+    );
+    // 2nd returns immediately with jwks_unavailable while 1st is in-flight
+    expect(await p2).toEqual({ ok: false, reason: "jwks_unavailable" });
+    expect(fetchCount).toBe(1);
+    unblock();
+    expect(await p1).toEqual({ ok: true, sub: "u-k1" });
+    resetAppleJwksCache(slowTransport);
+
+    // 2. Normal cache warm-up on main transport
+    fetchCount = 0;
+    releaseColdFetch = null;
+    expect(
+      await verifyAppleIdentityToken(tok1, "com.maomao.app", nonceHash, transport, t0),
+    ).toEqual({ ok: true, sub: "u-k1" });
+    expect(fetchCount).toBe(1);
+
+    // 3. Inside 60s cooldown on fresh cache: unknown kid returns retryable jwks_unavailable with 0 refetches, old key works
+    expect(
+      await verifyAppleIdentityToken(
+        tok2,
+        "com.maomao.app",
+        nonceHash,
+        transport,
+        t0 + 10_000,
+      ),
+    ).toEqual({ ok: false, reason: "jwks_unavailable" });
+    expect(fetchCount).toBe(1);
+
+    // 4. Past 1h TTL with upstream 503: refreshes once, preserves stale k1 within 24h cap, enforces failure cooldown
+    mode = "error";
+    const t2h = t0 + 2 * 3_600_000;
+    expect(
+      await verifyAppleIdentityToken(tok1, "com.maomao.app", nonceHash, transport, t2h),
+    ).toEqual({ ok: true, sub: "u-k1" });
+    expect(fetchCount).toBe(2);
+    expect(
+      await verifyAppleIdentityToken(
+        tok2,
+        "com.maomao.app",
+        nonceHash,
+        transport,
+        t2h + 10_000,
+      ),
+    ).toEqual({ ok: false, reason: "jwks_unavailable" });
+    expect(fetchCount).toBe(2);
+
+    // 5. Past 24h hard stale cap with upstream still failing: stale k1 is NO LONGER trusted!
+    const t25h = t0 + 25 * 3_600_000;
+    expect(
+      await verifyAppleIdentityToken(tok1, "com.maomao.app", nonceHash, transport, t25h),
+    ).toEqual({ ok: false, reason: "jwks_unavailable" });
+    expect(fetchCount).toBe(3);
+
+    // 6. After cooldown when upstream recovers with ONLY k2: k2 succeeds; retired k1 triggers retryable during cooldown,
+    // and after cooldown confirms k1 is absent -> permanently invalid
+    mode = "k2only";
+    const tRecover = t25h + 61_000;
+    expect(
+      await verifyAppleIdentityToken(
+        tok2,
+        "com.maomao.app",
+        nonceHash,
+        transport,
+        tRecover,
+      ),
+    ).toEqual({ ok: true, sub: "u-k2" });
+    expect(fetchCount).toBe(4);
+    expect(
+      await verifyAppleIdentityToken(
+        tok1,
+        "com.maomao.app",
+        nonceHash,
+        transport,
+        tRecover + 61_000,
+      ),
+    ).toEqual({ ok: false, reason: "invalid" });
+    expect(fetchCount).toBe(5);
+  } finally {
+    resetAppleJwksCache(transport);
+  }
 });

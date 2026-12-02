@@ -1,7 +1,13 @@
 import Foundation
 
+public struct AppleNonce: Codable, Sendable, Equatable {
+  public let nonce: String
+  public let nonceHash: String
+  public let expiresAt: Int64
+}
+
 public enum LoginCredential {
-  case identityToken(String)
+  case identityToken(String, nonce: String? = nil)
   case emailToken(String)
   case email(String)
 }
@@ -21,11 +27,20 @@ public actor AuthClient {
     guard let tokens = try store.read() else { throw CloudError.unauthorized }
     return tokens
   }
+  public func appleNonce() async throws -> AppleNonce {
+    do { return try await transport.send(transport.request("POST", "auth/apple/nonce")) } catch let e
+      as HTTPFailure
+    {
+      throw e.code
+    }
+  }
   public func login(_ credential: LoginCredential, deviceId: String, nickname: String) async throws
   {
     var body: Row = ["deviceId": .string(deviceId), "nickname": .string(nickname)]
     switch credential {
-    case .identityToken(let v): body["identityToken"] = .string(v)
+    case .identityToken(let v, let nonce):
+      body["identityToken"] = .string(v)
+      if let nonce { body["nonce"] = .string(nonce) }
     case .emailToken(let v): body["emailToken"] = .string(v)
     case .email(let v): body["email"] = .string(v)
     }

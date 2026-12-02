@@ -8,6 +8,25 @@ const signing = await crypto.subtle.generateKey(
   true,
   ["sign", "verify"],
 );
+const appleRsa = await crypto.subtle.generateKey(
+  {
+    name: "RSASSA-PKCS1-v1_5",
+    modulusLength: 2048,
+    publicExponent: new Uint8Array([1, 0, 1]),
+    hash: "SHA-256",
+  },
+  true,
+  ["sign", "verify"],
+);
+const applePubJwk = {
+  ...(await crypto.subtle.exportKey("jwk", appleRsa.publicKey)),
+  kid: "apple-key-1",
+  alg: "RS256",
+  use: "sig",
+};
+const applePrivJwk = JSON.stringify(
+  await crypto.subtle.exportKey("jwk", appleRsa.privateKey),
+);
 export default defineConfig({
   plugins: [
     cloudflareTest({
@@ -15,6 +34,8 @@ export default defineConfig({
       miniflare: {
         bindings: {
           TEST_EMAIL_LOGIN: "1",
+          APPLE_CLIENT_IDS: "com.maomao.app,com.maomao.mac",
+          APPLE_TEST_PRIVATE_JWK: applePrivJwk,
           JWT_SECRET: "local-only-test-signing-secret-32-bytes",
           CATTT_KEK_V1: btoa("0".repeat(32)),
           APNS_PRIVATE_KEY: btoa(
@@ -30,6 +51,10 @@ export default defineConfig({
           MIGRATIONS: await readD1Migrations("./migrations"),
         },
         serviceBindings: {
+          APPLE_JWKS_TRANSPORT: async () => {
+            await new Promise((r) => setTimeout(r, 120));
+            return Response.json({ keys: [applePubJwk] });
+          },
           APNS_TRANSPORT: async (req) => {
             const jwt =
               req.headers.get("authorization")?.slice(7).split(".") ?? [];

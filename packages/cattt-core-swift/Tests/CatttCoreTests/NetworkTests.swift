@@ -76,11 +76,18 @@ final class NetworkTests: XCTestCase {
     let ok = #"{"ok":true}"#
     let household = #"{"householdId":"h"}"#
     expect(
+      "POST", "auth/apple/nonce", #"{"nonce":"n1","nonceHash":"h1","expiresAt":999}"#,
+      authorized: false)
+    let challenge = try await api.auth.appleNonce()
+    XCTAssertEqual(challenge.nonce, "n1")
+    XCTAssertEqual(challenge.nonceHash, "h1")
+    expect(
       "POST", "auth/login", #"{"accessToken":"old","refreshToken":"refresh","userId":"u"}"#,
       body: [
-        "identityToken": .string("apple"), "deviceId": .string("d"), "nickname": .string("猫"),
+        "identityToken": .string("apple"), "nonce": .string("n1"), "deviceId": .string("d"),
+        "nickname": .string("猫"),
       ], authorized: false)
-    try await api.auth.login(.identityToken("apple"), deviceId: "d", nickname: "猫")
+    try await api.auth.login(.identityToken("apple", nonce: "n1"), deviceId: "d", nickname: "猫")
     expect("POST", "households", household)
     _ = try await api.createHousehold()
     expect("POST", "households/invites", #"{"code":"ABC123"}"#)

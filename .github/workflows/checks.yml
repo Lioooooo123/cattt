@@ -35,12 +35,13 @@ jobs:
           bun run typecheck
           bun test
           bun run eval
-      - name: Cloudflare 边缘服务：安装、类型检查与 workerd 集成测试
+      - name: Cloudflare 边缘服务：安装、类型检查、构建与 workerd 集成测试
         working-directory: apps/edge
         run: |
-          pnpm install --no-frozen-lockfile
+          pnpm install --frozen-lockfile
           pnpm run typecheck
           pnpm test
+          pnpm exec cf build
 
   swift-and-shared-rules:
     runs-on: macos-15

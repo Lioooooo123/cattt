@@ -14,9 +14,16 @@ export class DelegationWorkflow extends WorkflowEntrypoint<Env, JobParams> {
         payload.report ??
         (payload.needsSupplement
           ? null
-          : await step.do("generate", () =>
-              actor.generateReport(payload.runId),
-            ));
+          : await step.do("generate", async () => {
+              const r = await actor.generateReport(payload.runId);
+              return r
+                ? {
+                    content: r.content,
+                    diaryDate: r.diaryDate,
+                    needsSupplement: r.needsSupplement,
+                  }
+                : null;
+            }));
       let report = initial;
       if (
         payload.needsSupplement ||
@@ -32,13 +39,20 @@ export class DelegationWorkflow extends WorkflowEntrypoint<Env, JobParams> {
         await step.do("resume", () => actor.waiting(payload.runId, false));
         report = payload.needsSupplement
           ? event.payload
-          : await step.do("regenerate", () =>
-              actor.generateReport(
+          : await step.do("regenerate", async () => {
+              const r = await actor.generateReport(
                 payload.runId,
                 undefined,
                 event.payload.content,
-              ),
-            );
+              );
+              return r
+                ? {
+                    content: r.content,
+                    diaryDate: r.diaryDate,
+                    needsSupplement: r.needsSupplement,
+                  }
+                : null;
+            });
       }
       if (!report || ("needsSupplement" in report && report.needsSupplement))
         throw Error("托付信息不足");

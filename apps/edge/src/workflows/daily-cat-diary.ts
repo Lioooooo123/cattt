@@ -12,9 +12,13 @@ export class DailyCatDiaryWorkflow extends WorkflowEntrypoint<Env, JobParams> {
     try {
       const report =
         payload.report ??
-        (await step.do("generate", () =>
-          actor.generateReport(payload.runId, payload.diaryDate),
-        ));
+        (await step.do("generate", async () => {
+          const r = await actor.generateReport(
+            payload.runId,
+            payload.diaryDate,
+          );
+          return r ? { content: r.content, diaryDate: r.diaryDate } : null;
+        }));
       if (!report) throw Error("来源失效");
       await step.do("publish", () =>
         actor.submitWorkflowReport(payload.runId, report),

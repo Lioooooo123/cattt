@@ -15,9 +15,10 @@ binding = "DB"
 database_name = "cattt-control"
 database_id = "00000000-0000-0000-0000-000000000000"
 
-[[r2_buckets]]
-binding = "ASSETS"
-bucket_name = "cattt-assets"
+# Optional R2 attachment bucket (enable R2 in Cloudflare Dashboard before uncommenting):
+# [[r2_buckets]]
+# binding = "ASSETS"
+# bucket_name = "cattt-assets"
 
 [[workflows]]
 name = "cattt-extract-memory"

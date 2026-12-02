@@ -11,10 +11,15 @@ xcuserdata/
 .env.*
 !.env.example
 !.env.sample
+.dev.vars
 *.p12
 *.p8
 *.mobileprovision
 *.key
+
+# Cloudflare CLI / Wrangler build artifacts
+.cloudflare/
+.wrangler/
 
 # Reproducible build products and Python caches
 build/

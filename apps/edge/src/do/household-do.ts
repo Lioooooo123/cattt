@@ -442,11 +442,20 @@ export class HouseholdDO extends DurableObject<Env> {
     }
   }
   webSocketClose(ws: WebSocket, code: number) {
-    ws.close(code === 1005 ? 1000 : code);
+    // 1005/1006/1015 是只能观察、不能发送的保留码；直接回传会抛错并跳过在线人数广播。
+    try {
+      ws.close([1005, 1006, 1015].includes(code) ? 1000 : code);
+    } catch {
+      // 对端已断开时 close 可能失败，不影响给其他成员广播在线状态。
+    }
     this.presence();
   }
   webSocketError(ws: WebSocket) {
-    ws.close(1011, "连接异常");
+    try {
+      ws.close(1011, "连接异常");
+    } catch {
+      // 同上：已断开的连接不再阻断广播。
+    }
     this.presence();
   }
   private online(scene?: string) {

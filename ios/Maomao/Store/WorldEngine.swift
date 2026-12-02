@@ -262,6 +262,19 @@ final class WorldEngine: ObservableObject {
         notifyState()
     }
 
+    /// 云端模式：小院权威意图由云端家庭实例推进，本机只投影，不再自选目的地。
+    func applyCloudYard(place: String, activity: String, slot: String, weather: String, full: Bool, mood: String) {
+        guard sharedMode else { return }
+        let projection = V2.WorldProjection(place: place, activity: activity == "sit" ? "sit" : "watch",
+                                            slot: slot, weather: weather, full: full)
+        let updatePage = sharedProjection != projection
+        if updatePage { intent3D.projectShared(at: projection.place, activity: projection.activity) }
+        sharedProjection = projection
+        yard = WorldYardFacts(mood: mood, dayPhase: slot, weather: weather, bowlFilledToday: full)
+        yard3D?.projectShared(projection, intent: intent3D.request, updatePage: updatePage)
+        notifyState()
+    }
+
     private func updateSharedConditions() {
         guard let sharedBehavior else { return }
         let phase = DayPhase(rawValue: yard.dayPhase) ?? .day

@@ -128,16 +128,22 @@ public actor RealtimeClient {
           let ws = transport.session.webSocketTask(with: request)
           socket = ws
           ws.resume()
+          // 网络静默断开时 ping 的回调可能永远不来；限时内没收到 pong 就主动断开，让外层重连。
           let pingTask: Task<Void, Never>? =
             interval > 0
             ? Task {
               while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(interval)) } catch { return }
+                let pong = PongFlag()
                 ws.sendPing { error in
                   if error != nil {
                     ws.cancel(with: .goingAway, reason: nil)
+                  } else {
+                    pong.mark()
                   }
                 }
+                do { try await Task.sleep(for: .seconds(min(interval, 10))) } catch { return }
+                if !pong.received { ws.cancel(with: .goingAway, reason: nil) }
               }
             } : nil
           defer {
@@ -192,6 +198,33 @@ public actor RealtimeClient {
     loop = nil
     previous?.cancel()
     socket?.cancel(with: .goingAway, reason: nil)
-    await previous?.value
+    guard let previous else { return }
+    // 旧循环可能卡在不响应取消的网络等待里；最多等 2 秒，避免刷新/重连跟着永远挂起。
+    // 迟到退出的旧循环不会覆盖新连接：socket 只在仍指向自己时才清空。
+    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+      let once = ResumeOnce(done)
+      Task { await previous.value; once.resume() }
+      Task { try? await Task.sleep(for: .seconds(2)); once.resume() }
+    }
+  }
+}
+
+private final class PongFlag: @unchecked Sendable {
+  private let lock = NSLock()
+  private var value = false
+  func mark() { lock.withLock { value = true } }
+  var received: Bool { lock.withLock { value } }
+}
+
+private final class ResumeOnce: @unchecked Sendable {
+  private let lock = NSLock()
+  private var continuation: CheckedContinuation<Void, Never>?
+  init(_ continuation: CheckedContinuation<Void, Never>) { self.continuation = continuation }
+  func resume() {
+    let pending = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+      defer { continuation = nil }
+      return continuation
+    }
+    pending?.resume()
   }
 }

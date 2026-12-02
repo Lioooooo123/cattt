@@ -6,32 +6,41 @@ import Foundation
   let baseURL: URL
   let endpointKey: String
   let session: CloudSession
-  private weak var yard: YardWebController?
+  private weak var engine: WorldEngine?
   private var active = true
   var onChanged: (() -> Void)? {
     didSet { session.changed = active ? onChanged : nil }
   }
-  init(baseURL: URL, databaseURL: URL, yard: YardWebController?, slot: @escaping () -> String) throws
+  init(baseURL: URL, databaseURL: URL, engine: WorldEngine?, slot: @escaping () -> String) throws
   {
     self.baseURL = baseURL
     self.endpointKey = CloudEndpointKey.canonical(baseURL)
-    self.yard = yard
+    self.engine = engine
     session = try CloudSession(
       baseURL: baseURL, path: databaseURL.path,
       tokens: KeychainTokenStore(service: "Cattt.CloudV3", account: endpointKey))
-    session.projectYard = { [weak self, weak yard] intent in
-      guard let self, self.active, let yard else { return }
-      let data = try JSONEncoder().encode(YardBridgeMapper.command(intent, slot: slot()))
-      guard let command = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-        throw CloudError.invalid
-      }
-      yard.sharedWorld = command
-      if yard.surfaceReady { _ = try await yard.send(command) }
+    // 小院走引擎的共享模式：本机不再自主选目的地，只投影云端权威意图（与 v2 共享小院同一条路径）。
+    session.projectYard = { [weak self, weak engine] intent in
+      guard let self, self.active, let engine else { return }
+      engine.applyCloudYard(
+        place: intent.location.rawValue, activity: intent.activity, slot: slot(),
+        weather: intent.weather == .rain ? "rain" : "clear", full: intent.waterLevel > 0,
+        mood: intent.mood)
     }
+  }
+  private func enterSharedYard() {
+    guard active, let engine, !engine.sharedMode else { return }
+    // 邀请陪坐沿用 AppStore.inviteCloudV3Seat（长按地点牌菜单），这里不再挂 sharedActionRequested，免得一次操作发两次。
+    engine.setSharedMode(true, reset: true)
+  }
+  private func leaveSharedYard() {
+    guard let engine, engine.sharedMode else { return }
+    engine.setSharedMode(false)
   }
   func invalidate() async {
     active = false
     onChanged = nil
+    leaveSharedYard()
     await session.invalidate()
   }
   func migrateLegacyPendingOpsIfNeeded(from legacyURL: URL) async {
@@ -46,10 +55,12 @@ import Foundation
   /// Starts cached projection, initial refresh, and WebSocket realtime loop.
   /// Transient network / 503 errors still start the realtime reconnect loop so connectivity recovers automatically.
   func start() async throws {
+    enterSharedYard()
     try await session.loadCached()
     do {
       try await session.refresh()
     } catch CloudError.forbidden {
+      leaveSharedYard()
       throw CloudError.forbidden
     } catch CloudError.unauthorized {
       throw CloudError.unauthorized
@@ -115,8 +126,8 @@ import Foundation
   func disconnect(leaving: Bool, discardUnsynced: Bool = false) async throws {
     defer {
       if !session.signedIn {
+        leaveSharedYard()
         active = false
-        yard?.sharedWorld = nil
       }
     }
     try await session.disconnect(leaving: leaving, discardUnsynced: discardUnsynced)

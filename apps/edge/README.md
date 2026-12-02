@@ -43,6 +43,8 @@ CATTT_D1_ID=00000000-0000-0000-0000-000000000000 pnpm exec cf dev
 CATTT_D1_ID="$CATTT_D1_ID" pnpm exec cf deploy --profile cattt --secrets-file /tmp/cattt-secrets.json
 ```
 
+`@cattt/core` 以 `link:` 直接引用 `packages/core` 源码（不再在安装时复制快照，避免部署到旧版核心）；部署或跑测试前先在 `packages/core` 执行一次 `bun install --frozen-lockfile` 装好核心自身依赖。
+
 ### Staging（真机联调用）
 
 `CATTT_STAGE=staging` 会把 Worker、D1 绑定名和三个 Workflow 名都加上 `-staging` 后缀，部署成与生产完全隔离的一套（独立 D1、DO 与 Workflow），只在这套上打开 `TEST_EMAIL_LOGIN=1`，方便没有付费 Apple 开发者账号时用测试邮箱登录真机。生产不受影响。

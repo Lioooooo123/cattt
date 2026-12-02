@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@cattt/core':
-        specifier: file:../../packages/core
-        version: file:../../packages/core
+        specifier: link:../../packages/core
+        version: link:../../packages/core
       hono:
         specifier: 4.13.23
         version: 4.13.23
@@ -38,9 +38,6 @@ importers:
         version: 4.169.1(@cloudflare/workers-types@5.20261129.1)(vitest@4.1.12(vite@8.4.0(esbuild@0.28.2)))
 
 packages:
-
-  '@cattt/core@file:../../packages/core':
-    resolution: {directory: ../../packages/core, type: directory}
 
   '@cloudflare/build-output-utils@1.0.0-rc.6':
     resolution: {integrity: sha512-76HLkywpc/bIuWhY8nmNzy1pcLHCeK3p8SC6wdAtB1MYcbJK9fp+E2O+vwh4TcqWUJZJ9mNnMOxulF1zbHL5LA==}
@@ -1546,10 +1543,6 @@ packages:
     resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
 
 snapshots:
-
-  '@cattt/core@file:../../packages/core':
-    dependencies:
-      zod: 4.6.7
 
   '@cloudflare/build-output-utils@1.0.0-rc.6':
     dependencies:

@@ -500,14 +500,13 @@ struct CloudV3Sheet: View {
                             .keyboardType(.URL)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
+                            // 键盘会盖住下方按钮，回车直接保存并测连通。
+                            .submitLabel(.done)
+                            .onSubmit(saveEndpoint)
                     }
                 }
                 HStack(spacing: 16) {
-                    TextLink(text: "保存并测连通", size: 13) {
-                        if store.setCloudV3Endpoint(endpointText) {
-                            store.probeCloudV3Health()
-                        }
-                    }
+                    TextLink(text: "保存并测连通", size: 13, action: saveEndpoint)
                     TextLink(text: "旧版局域网配对", size: 13, color: Palette.ink3) {
                         dismiss()
                         store.openPairing()
@@ -515,6 +514,10 @@ struct CloudV3Sheet: View {
                 }
             }
         }
+    }
+
+    private func saveEndpoint() {
+        if store.setCloudV3Endpoint(endpointText) { store.probeCloudV3Health() }
     }
 
     private var logoutSection: some View {

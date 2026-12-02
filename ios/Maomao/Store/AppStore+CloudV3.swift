@@ -79,7 +79,7 @@ extension AppStore {
             let bridge = try CloudV3Bridge(
                 baseURL: backend.baseURL,
                 databaseURL: dbURL,
-                yard: world.yard3D?.web,
+                engine: world,
                 slot: { [weak self] in self?.dayPhase.rawValue ?? "day" }
             )
             let sameSessionTarget = previousEndpoint == nextEndpoint && previousUser == bridge.session.currentUserId

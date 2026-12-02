@@ -205,6 +205,9 @@ extension V2 {
         let slot: String
         let weather: String
         let full: Bool
+        init(place: String, activity: String, slot: String, weather: String, full: Bool) {
+            self.place = place; self.activity = activity; self.slot = slot; self.weather = weather; self.full = full
+        }
         init(_ snapshot: WorldSnapshot?) {
             place = snapshot?.currentDestinationId ?? "house"
             activity = snapshot?.phase == "idle" && snapshot?.activity == "sit"

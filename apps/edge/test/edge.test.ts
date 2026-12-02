@@ -1300,3 +1300,25 @@ it("日记旧撤回重放发生在另一端重新授权之后时返回服务端�
   expect(boot.diaries).toHaveLength(1);
   expect(boot.diaries[0]?.cat_allowed).toBe(1);
 });
+it("异常断开（1006）时 webSocketClose 不抛错且仍广播在线人数", async () => {
+  const h = await home();
+  const b = await ws(h.b.accessToken);
+  const before = b.events.filter((e) => e.type === "presence").length;
+  await runInDurableObject(h.stub, (obj) => {
+    const closed: number[] = [];
+    const fake = {
+      close(code: number) {
+        if ([1005, 1006, 1015].includes(code)) throw new TypeError("reserved close code");
+        closed.push(code);
+      },
+    } as unknown as WebSocket;
+    expect(() =>
+      (obj as unknown as { webSocketClose(ws: WebSocket, code: number): void }).webSocketClose(fake, 1006),
+    ).not.toThrow();
+    expect(closed).toEqual([1000]);
+  });
+  await expect
+    .poll(() => b.events.filter((e) => e.type === "presence").length)
+    .toBeGreaterThan(before);
+  b.socket.close();
+});

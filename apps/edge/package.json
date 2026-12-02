@@ -7,7 +7,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@cattt/core": "file:../../packages/core",
+    "@cattt/core": "link:../../packages/core",
     "hono": "4.13.23",
     "zod": "4.6.7"
   },

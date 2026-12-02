@@ -1,34 +1,38 @@
 import { bindings, defineConfig, exports } from "cf/config";
 
 const d1Id = process.env.CATTT_D1_ID ?? "00000000-0000-0000-0000-000000000000";
+// CATTT_STAGE=staging 时部署一套名字全带后缀的独立环境（Worker、D1、Workflow 名在账号内都必须唯一）。
+const stage = process.env.CATTT_STAGE;
+const suffix = stage ? `-${stage}` : "";
+const worker = `cattt-edge${suffix}`;
 
 export default defineConfig({
   worker: {
-    name: "cattt-edge",
+    name: worker,
     compatibilityDate: "2026-08-15",
     entrypoint: "src/index.ts",
     env: {
       DB: bindings.d1({
-        name: "cattt-control",
+        name: `cattt-control${suffix}`,
         id: d1Id,
       }),
       HOUSEHOLDS: bindings.durableObject({
-        worker: "cattt-edge",
+        worker,
         exportName: "HouseholdDO",
       }),
       EXTRACT_MEMORY_WORKFLOW: bindings.workflow({
-        name: "cattt-extract-memory",
-        worker: "cattt-edge",
+        name: `cattt-extract-memory${suffix}`,
+        worker,
         exportName: "ExtractMemoryWorkflow",
       }),
       DELEGATION_WORKFLOW: bindings.workflow({
-        name: "cattt-delegation",
-        worker: "cattt-edge",
+        name: `cattt-delegation${suffix}`,
+        worker,
         exportName: "DelegationWorkflow",
       }),
       DAILY_CAT_DIARY_WORKFLOW: bindings.workflow({
-        name: "cattt-daily-cat-diary",
-        worker: "cattt-edge",
+        name: `cattt-daily-cat-diary${suffix}`,
+        worker,
         exportName: "DailyCatDiaryWorkflow",
       }),
     },
@@ -37,13 +41,13 @@ export default defineConfig({
         storage: "sqlite",
       }),
       ExtractMemoryWorkflow: exports.workflow({
-        name: "cattt-extract-memory",
+        name: `cattt-extract-memory${suffix}`,
       }),
       DelegationWorkflow: exports.workflow({
-        name: "cattt-delegation",
+        name: `cattt-delegation${suffix}`,
       }),
       DailyCatDiaryWorkflow: exports.workflow({
-        name: "cattt-daily-cat-diary",
+        name: `cattt-daily-cat-diary${suffix}`,
       }),
     },
   },

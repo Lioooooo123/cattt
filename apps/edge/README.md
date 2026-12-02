@@ -43,6 +43,17 @@ CATTT_D1_ID=00000000-0000-0000-0000-000000000000 pnpm exec cf dev
 CATTT_D1_ID="$CATTT_D1_ID" pnpm exec cf deploy --profile cattt --secrets-file /tmp/cattt-secrets.json
 ```
 
+### Staging（真机联调用）
+
+`CATTT_STAGE=staging` 会把 Worker、D1 绑定名和三个 Workflow 名都加上 `-staging` 后缀，部署成与生产完全隔离的一套（独立 D1、DO 与 Workflow），只在这套上打开 `TEST_EMAIL_LOGIN=1`，方便没有付费 Apple 开发者账号时用测试邮箱登录真机。生产不受影响。
+
+```sh
+pnpm exec cf d1 create --name cattt-control-staging --profile cattt          # 首次，记下 uuid
+CATTT_STAGE=staging CATTT_D1_ID=<staging-uuid> pnpm exec cf d1 migrations apply <staging-uuid> --profile cattt
+# 临时 secrets JSON 含 JWT_SECRET、CATTT_KEK_V1、TEST_EMAIL_LOGIN="1"，部署后立即删除
+CATTT_STAGE=staging CATTT_D1_ID=<staging-uuid> pnpm exec cf deploy --profile cattt --secrets-file /tmp/cattt-staging-secrets.json
+```
+
 上线验收：
 1. 存活探针：`curl -fsS https://<your-worker>.workers.dev/healthz` 返回 `{"ok":true,"service":"cattt-edge"}`。
 2. 鉴权锁紧：不带有效凭证调用 `/api/auth/login`（如明文邮箱或伪造 `identityToken`）返回 `401`。

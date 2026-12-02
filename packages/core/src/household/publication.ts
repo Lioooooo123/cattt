@@ -367,6 +367,7 @@ export function publishProactive(
 ) {
   const view: View = { scope: "dm", viewerMemberId: memberId };
   const ticket = {
+    id: "",
     creator_member_id: memberId,
     target_conversation_id: target,
     status: "running",

@@ -446,3 +446,28 @@ test("uuidv7 计数用尽、时钟回拨与多时钟交替仍保持单调", () =
   expect([a, b, c]).toEqual([a, b, c].sort());
   expect(new Set([a, b, c]).size).toBe(3);
 });
+
+test("DeepSeek 端点关闭思考模式；探针接受 length 截断", async () => {
+  const bodies: Record<string, unknown>[] = [];
+  const stream = (finish: string) =>
+    new Response(
+      [
+        'data: {"choices":[{"delta":{"reasoning_content":"想","content":null}}]}\n\n',
+        `data: {"choices":[{"finish_reason":"${finish}"}]}\n\n`,
+        "data: [DONE]\n\n",
+      ].join(""),
+    );
+  const fetcher = async (_url: string, init: RequestInit) => {
+    bodies.push(JSON.parse(String(init.body)));
+    return stream("length");
+  };
+  const deepseek = { key: "k", baseUrl: "https://api.deepseek.com", model: "deepseek-flash", maxOutputTokens: 8, fetcher };
+  // 普通调用：length 截断仍算失败
+  await expect(createClient(deepseek)([], new AbortController().signal, () => {})).rejects.toThrow();
+  // 探针：只验证鉴权与模型可达，截断也算通过
+  await createClient({ ...deepseek, probe: true })([], new AbortController().signal, () => {});
+  expect(bodies.every((b) => JSON.stringify(b.thinking) === '{"type":"disabled"}')).toBe(true);
+  // 非 DeepSeek 端点不带 thinking 字段
+  await createClient({ ...deepseek, baseUrl: "https://api.openai.com/v1", probe: true })([], new AbortController().signal, () => {});
+  expect(bodies.at(-1)?.thinking).toBeUndefined();
+});

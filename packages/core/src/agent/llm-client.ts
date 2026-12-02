@@ -122,6 +122,8 @@ export interface ClientConfig {
   tools?: unknown[];
   testOrigins?: string[];
   maxOutputTokens?: number;
+  /** 只验证鉴权与模型可达：输出被 max_tokens 截断（finish_reason=length）也算成功。 */
+  probe?: boolean;
   maxResponseBytes?: number;
   requestTimeoutMs?: number;
   fetcher?: (url: string, init: RequestInit) => Promise<Response>;
@@ -132,6 +134,10 @@ export function createClient(config: ClientConfig): Model {
     validateBaseUrl(config.baseUrl, config.testOrigins) + "/chat/completions";
   const maxBytes = config.maxResponseBytes ?? MAX_RESPONSE_BYTES;
   const timeoutMs = config.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  // DeepSeek V4 默认开思考：小 max_tokens 会被推理耗尽，带 tools 时还要求回传 reasoning_content。
+  // 我们不展示思维链，直接关掉，省延迟和费用。
+  const disableThinking = new URL(url).hostname === "api.deepseek.com";
+  const okFinish = config.probe ? ["stop", "tool_calls", "length"] : ["stop", "tool_calls"];
   return async (messages, signal, delta) => {
     const controller = new AbortController();
     const onParentAbort = () => controller.abort();
@@ -158,6 +164,7 @@ export function createClient(config: ClientConfig): Model {
           max_tokens: config.maxOutputTokens,
           stream: true,
           stream_options: { include_usage: true },
+          ...(disableThinking ? { thinking: { type: "disabled" } } : {}),
         }),
       });
       if (!response.ok || !response.body) {
@@ -181,7 +188,7 @@ export function createClient(config: ClientConfig): Model {
         const choice = event.choices[0];
         if (!choice) continue;
         if (choice.finish_reason)
-          finished = ["stop", "tool_calls"].includes(choice.finish_reason);
+          finished = okFinish.includes(choice.finish_reason);
         const part = choice.delta?.content;
         if (part) {
           text += part;

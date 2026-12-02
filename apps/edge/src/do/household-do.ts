@@ -295,6 +295,7 @@ export class HouseholdDO extends DurableObject<Env> {
           key: b.key,
           model: config.fast,
           maxOutputTokens: 8,
+          probe: true,
           fetcher: this.env.MODEL_TRANSPORT?.fetch.bind(
             this.env.MODEL_TRANSPORT,
           ),

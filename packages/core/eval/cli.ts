@@ -89,7 +89,7 @@ if (mode === "live") {
   let passed = 0;
   for (const [label, check] of Object.entries(cases)) {
     try {
-      check();
+      await check();
       console.log("PASS", label);
       passed++;
     } catch {

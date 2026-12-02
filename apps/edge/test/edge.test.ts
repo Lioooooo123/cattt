@@ -1322,3 +1322,28 @@ it("异常断开（1006）时 webSocketClose 不抛错且仍广播在线人数",
     .toBeGreaterThan(before);
   b.socket.close();
 });
+
+it("DeepSeek 聊天用家庭密钥阅读本轮原文链接，退院清除缓存", async () => {
+  const h = await home();
+  await json(
+    api("byok", h.a.accessToken, { provider: "deepseek", key }, "PUT"),
+  );
+  const a = await ws(h.a.accessToken);
+  const { turnId } = await json<{ turnId: string }>(
+    api("conversations/" + h.dm + "/messages", h.a.accessToken, {
+      client_op_id: crypto.randomUUID(),
+      content: "读一下 https://example.com/tea",
+    }),
+  );
+  await expect
+    .poll(() => a.events.filter((e) => e.turnId === turnId))
+    .toContainEqual(expect.objectContaining({ type: "turn.done" }));
+  a.socket.close();
+  const cache = () =>
+    runInDurableObject(h.stub, (_o, s) =>
+      s.storage.sql.exec("SELECT markdown FROM web_cache").toArray(),
+    );
+  expect(await cache()).toEqual([{ markdown: "山茶花" }]);
+  await json(api("households/leave", h.a.accessToken, {}));
+  expect(await cache()).toEqual([]);
+});

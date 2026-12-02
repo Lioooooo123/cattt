@@ -68,7 +68,7 @@ export const ticketInput = z.strictObject({
   sources: z
     .array(
       z.strictObject({
-        type: z.enum(["memory", "message", "diary"]),
+        type: z.enum(["memory", "message", "diary", "web", "ticket"]),
         id: z.string(),
         rev: z.number().int().optional(),
       }),
@@ -84,7 +84,8 @@ export function createTicket(
 ) {
   const t = ticketInput.parse(input);
   if (
-    (t.kind === "relay" && !t.sources.length) ||
+    (t.kind === "relay" &&
+      (!t.sources.length || t.sources.some((r) => r.type === "web"))) ||
     (t.kind === "reminder" && t.dueAt === undefined)
   )
     throw new DomainError("invalid");
@@ -160,71 +161,5 @@ export function markTicketWaitingInput(
       waiting ? "running" : "waiting_input",
       runId,
     ],
-  );
-}
-
-const toolKinds = ["reminder", "delegation", "relay"] as const;
-const toolSchema = z.strictObject({
-  content: z.string().min(1).max(4000),
-  dueAt: z.number().int().nonnegative().optional(),
-  target: z.string().optional(),
-  memoryId: z.string().optional(),
-});
-export const ticketDefinitions = toolKinds.map((kind) => ({
-  type: "function",
-  function: {
-    name: "create_" + kind,
-    description:
-      kind === "relay"
-        ? "仅按成员明确要求转告。memoryId 取自已查到的可转告事实，默认转告给同院另一位成员。"
-        : "按当前成员明确要求创建事项；dueAt 为毫秒时间戳。",
-    parameters: z.toJSONSchema(toolSchema),
-  },
-}));
-export function bindTicketTools(
-  db: SqlDriver,
-  clock: Clock,
-  creator: string,
-  current: string,
-  messageId: string,
-  afterSave: () => Promise<void>,
-) {
-  return toolKinds.map(
-    (kind) =>
-      [
-        "create_" + kind,
-        {
-          schema: toolSchema,
-          execute: async (raw: unknown) => {
-            const b = toolSchema.parse(raw);
-            if (kind !== "relay" && b.target && b.target !== current)
-              throw new DomainError("forbidden");
-            const peer =
-              kind === "relay" && !b.target
-                ? db.queryOne<{ id: string }>(
-                    "SELECT c.id FROM conversations c JOIN members m ON m.id=c.owner_member_id WHERE c.kind='dm' AND c.status='active' AND c.owner_member_id!=? AND m.left_at IS NULL",
-                    [creator],
-                  )?.id
-                : undefined;
-            if (kind === "relay" && !b.target && !peer)
-              throw new DomainError("invalid");
-            const result = createTicket(db, clock, creator, {
-              content:
-                kind === "relay"
-                  ? "仅将授权来源中的事实署名转告给对方。"
-                  : b.content,
-              dueAt: b.dueAt,
-              kind,
-              target: b.target ?? peer ?? current,
-              sources:
-                kind === "relay" && b.memoryId
-                  ? [{ type: "memory", id: b.memoryId }]
-                  : [{ type: "message", id: messageId, rev: 1 }],
-            });
-            await afterSave();
-            return result;
-          },
-        },
-      ] as const,
   );
 }

@@ -40,6 +40,7 @@ final class AppStore: ObservableObject {
     var cloudV3: CloudV3Bridge?
     @Published var cloudV3ConversationID: String?
     @Published var cloudV3InviteCode: String = ""
+    @Published var cloudV3Provider: String?
     @Published var cloudV3KeyMask: String?
     @Published var cloudV3LegacyPendingOpIDs: [String] = []
     var cloudV3LegacyPendingOpsCount: Int { cloudV3LegacyPendingOpIDs.count }

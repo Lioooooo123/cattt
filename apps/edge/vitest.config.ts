@@ -93,6 +93,16 @@ export default defineConfig({
             });
           },
           MODEL_TRANSPORT: async (request) => {
+            if (new URL(request.url).pathname === "/v1/tools/fetch") {
+              const { url } = (await request.json()) as { url: string };
+              if (
+                url !== "https://example.com/tea" ||
+                request.headers.get("authorization") !==
+                  "Bearer sk-integration-secret-1234"
+              )
+                return new Response(null, { status: 403 });
+              return Response.json({ title: "茶", content: "山茶花" });
+            }
             const status = Number(new URL(request.url).pathname.split("/")[1]);
             if ([401, 402, 429].includes(status))
               return new Response("sk-integration-secret-1234", { status });
@@ -101,21 +111,29 @@ export default defineConfig({
               messages: { content: string; role: string }[];
               tools?: { function: { name: string } }[];
             };
+            const last = body.messages.at(-1)?.content;
+            const toolCall =
+              last === "请替我建提醒喝水"
+                ? {
+                    name: "create_reminder",
+                    arguments: JSON.stringify({
+                      content: "喝水",
+                      dueAt: Date.now() + 60000,
+                    }),
+                  }
+                : last === "读一下 https://example.com/tea"
+                  ? {
+                      name: "web_read",
+                      arguments: JSON.stringify({
+                        target: "https://example.com/tea",
+                      }),
+                    }
+                  : null;
             if (
-              body.messages.at(-1)?.content === "请替我建提醒喝水" &&
-              body.tools?.some((t) => t.function.name === "create_reminder")
+              toolCall &&
+              body.tools?.some((t) => t.function.name === toolCall.name)
             ) {
-              const call = {
-                index: 0,
-                id: "remind",
-                function: {
-                  name: "create_reminder",
-                  arguments: JSON.stringify({
-                    content: "喝水",
-                    dueAt: Date.now() + 60000,
-                  }),
-                },
-              };
+              const call = { index: 0, id: "tool", function: toolCall };
               return new Response(
                 "data: " +
                   JSON.stringify({

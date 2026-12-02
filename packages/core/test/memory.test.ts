@@ -1,3 +1,4 @@
+import { ToolFactory } from "../src/tools";
 import { test, expect } from "bun:test";
 import { cases, scenario } from "../eval/suite";
 import { ContextAssembler } from "../src/context/assembler";
@@ -5,7 +6,7 @@ import { dispatchTicket } from "../src/storage/tickets";
 import { configureByok } from "../src/storage/byok-configs";
 import { reserveBudget, settleBudget } from "../src/agent/budget";
 for (const [name, check] of Object.entries(cases)) test(name, check);
-test("回避话题同时约束画像、近期记忆和考古", () => {
+test("回避话题同时约束画像、近期记忆和考古", async () => {
   const { db, clock, chat, extract } = scenario();
   extract(chat("A", "毕业"), "A", "毕业", {
     predicate: "毕业",
@@ -21,7 +22,15 @@ test("回避话题同时约束画像、近期记忆和考古", () => {
     "旅行",
   );
   expect(ctx.prompt).not.toContain("毕业旅行");
-  expect(ctx.tools.search_chat_history("毕业旅行")).toHaveLength(0);
+  expect(
+    await new ToolFactory(db, clock)
+      .build({
+        role: "router",
+        view: { scope: "dm", viewerMemberId: "A" },
+        run: {},
+      })
+      .execute("search_chat_history", { query: "毕业旅行" }),
+  ).toEqual({ items: [] });
   expect(extract(chat("A", "原话"), "A", "伪造引文")).toBeUndefined();
   db.close();
 });

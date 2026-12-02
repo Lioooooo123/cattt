@@ -14,6 +14,7 @@ import SwiftUI
   public var currentUserId: String? { session.currentUserId }
   public var primaryConversationId: String? { session.primaryConversationId }
   @Published public private(set) var inviteCode = ""
+  @Published public private(set) var configuredProvider: ByokProviderPreset?
   @Published public private(set) var keyMask: String?
   @Published public private(set) var usage: UsageSummary?
   @Published public private(set) var healthStatus = ""
@@ -206,9 +207,12 @@ import SwiftUI
     keyMask = try await session.api.configure(
       provider: provider, key: key, verify: verify, baseUrl: baseUrl, smart: smart, fast: fast
     ).keyMask
+    configuredProvider = provider
   }
   public func loadBilling() async throws {
-    keyMask = try await session.api.byok()?.keyMask
+    let config = try await session.api.byok()
+    keyMask = config?.keyMask
+    configuredProvider = config.flatMap { ByokProviderPreset(rawValue: $0.provider) }
     usage = try await session.api.usage()
   }
   public func exportPersonal() async throws -> Data {
@@ -229,6 +233,7 @@ import SwiftUI
     defer {
       if !signedIn {
         inviteCode = ""
+        configuredProvider = nil
         keyMask = nil
         usage = nil
       }

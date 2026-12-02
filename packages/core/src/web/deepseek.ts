@@ -54,7 +54,7 @@ export function createDeepSeekWebSearch({
     try {
       const response = await fetcher(base + "/v1/tools/" + path, {
         method: "POST",
-        redirect: "error",
+        redirect: "manual",
         signal: AbortSignal.timeout(15000),
         headers: {
           Authorization: "Bearer " + (await key()),

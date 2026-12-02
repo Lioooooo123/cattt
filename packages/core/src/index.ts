@@ -12,7 +12,7 @@ export * from "./crypto/ssrf";
 export * from "./context/assembler";
 export * from "./context/visibility";
 export * from "./memory/pipeline";
-export * from "./memory/tools";
+export * from "./tools";
 export * from "./agent/budget";
 export * from "./agent/llm-client";
 export * from "./agent/turn-runner";

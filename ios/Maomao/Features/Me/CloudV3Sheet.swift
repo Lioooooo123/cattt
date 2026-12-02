@@ -394,6 +394,14 @@ struct CloudV3Sheet: View {
                 .font(Typo.sans(12.5))
                 .foregroundStyle(Palette.ink3)
 
+            if (showByokEditor || store.cloudV3KeyMask == nil)
+                ? byokProvider != .deepseek
+                : store.cloudV3Provider.map({ $0 != "deepseek" }) == true {
+                Text("联网查询目前只在 DeepSeek 下可用")
+                    .font(Typo.sans(12.5))
+                    .foregroundStyle(Palette.ink3)
+            }
+
             if showByokEditor || store.cloudV3KeyMask == nil {
                 ListContainer {
                     VStack(spacing: 0) {

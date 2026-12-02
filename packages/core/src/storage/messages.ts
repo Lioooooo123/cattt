@@ -10,6 +10,7 @@ export type Message = {
   content: string;
   status: string;
   reply_to_id: string | null;
+  created_at: number;
 };
 export function insertMessage(
   db: SqlDriver,

@@ -19,7 +19,7 @@ const reportSchema = z.strictObject({
   content: z.string().trim().min(1),
   diaryDate: z.iso.date().optional(),
 });
-function readSource(
+export function readSource(
   db: SqlDriver,
   v: View,
   ref: SourceRef,
@@ -39,6 +39,20 @@ function readSource(
     return db.queryOne<{ content: string }>(
       "SELECT content FROM diaries d WHERE id=? AND rev=? AND " + g.sql,
       [ref.id, ref.rev ?? 1, ...g.args],
+    );
+  }
+  if (ref.type === "web") {
+    if (relay) return null;
+    return db.queryOne<{ content: string }>(
+      "SELECT markdown content FROM web_cache WHERE id=?",
+      [ref.id],
+    );
+  }
+  if (ref.type === "ticket") {
+    if (relay) return null;
+    return db.queryOne<{ content: string }>(
+      "SELECT t.kind || ' ' || t.status || ' ' || coalesce(json_extract(t.spec_json,'$.content'),'') content FROM tickets t JOIN conversations c ON c.id=t.target_conversation_id WHERE t.id=? AND t.creator_member_id=? AND (c.kind='group' OR ?='dm')",
+      [ref.id, v.viewerMemberId, v.scope],
     );
   }
   const g = conversationGate(v);

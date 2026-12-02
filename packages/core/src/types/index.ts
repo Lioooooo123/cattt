@@ -35,7 +35,7 @@ export type Memory = {
   updated_at: number;
 };
 export type SourceRef = {
-  type: "diary" | "message" | "memory";
+  type: "diary" | "message" | "memory" | "web" | "ticket";
   id: string;
   rev?: number;
 };

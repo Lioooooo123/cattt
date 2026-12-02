@@ -3,6 +3,7 @@ import { uuidv7 } from "../ids";
 import { assertViewer } from "../context/visibility";
 import { effectiveBoundaries } from "../memory/recall";
 import { registeredWebRefs, recordWebRequest } from "../storage/web-requests";
+import { DomainError } from "../types";
 import { checkQuery, checkReadTarget, wrapUntrusted } from "../web/guard";
 import {
   DAILY_WEB_LIMIT,
@@ -34,6 +35,15 @@ async function withinQuota(ctx: Context, perform: () => Promise<unknown>) {
   inFlight.set(db, pending);
   try {
     return await perform();
+  } catch (error) {
+    if (error instanceof DomainError && error.code === "forbidden") throw error;
+    const message =
+      error instanceof DomainError && error.code === "web_blocked"
+        ? "该网页暂时无法读取"
+        : error instanceof DomainError && error.code === "model_rate_limited"
+          ? "联网查询暂时限流，请稍后再试"
+          : "联网查询暂时不可用";
+    return { error: message };
   } finally {
     pending.delete(slot);
   }
@@ -46,6 +56,7 @@ async function record(
   cacheId: string | null,
   page?: WebPage,
   hits?: { ref: string; url: string }[],
+  markSawWeb = true,
 ) {
   const hash = await crypto.subtle.digest(
     "SHA-256",
@@ -69,7 +80,7 @@ async function record(
     page,
     hits,
   );
-  ctx.sawWeb = true;
+  if (markSawWeb) ctx.sawWeb = true;
 }
 export const webTools = [
   spec(
@@ -90,8 +101,16 @@ export const webTools = [
           ref: "web:" + uuidv7(ctx.clock),
           url: h.url,
         }));
-        if (hits.length)
-          await record(ctx, "search", check.query, hits, null, undefined, refs);
+        await record(
+          ctx,
+          "search",
+          check.query,
+          hits,
+          null,
+          undefined,
+          refs,
+          hits.length > 0,
+        );
         for (const hit of refs) ctx.issued.add(hit.ref);
         return wrapUntrusted({
           items: hits.map((hit, i) =>

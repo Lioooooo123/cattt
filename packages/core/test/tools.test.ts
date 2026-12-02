@@ -140,3 +140,122 @@ test("建事项拒绝搜索命中引用与已撤回记忆的转告", async () =>
   expect(db.queryOne<{ n: number }>("SELECT count(*) n FROM tickets")!.n).toBe(0);
   db.close();
 });
+
+test("联网上游失败返回工具错误不中断聊天，退院时仍抛出 forbidden，空搜索计入配额", async () => {
+  const { db, clock, h, dm } = scenario();
+  const { configureByok } = await import("../src/storage/byok-configs");
+  const { DomainError } = await import("../src/types");
+  await configureByok(db, clock, "A", new Uint8Array(32), {
+    provider: "deepseek",
+    baseUrl: "https://api.deepseek.com",
+    smart: "deepseek-v4-pro",
+    fast: "deepseek-flash",
+    key: "sk-test",
+  });
+
+  const url = "https://example.org/blocked";
+  const sent = h.send("A", dm("A"), "web-fail-1", "帮我看看 " + url);
+  let rounds = 0;
+  let toolReply = "";
+  await h.driveTurn(
+    sent.turnId,
+    async (messages, { delta }) => {
+      rounds++;
+      if (rounds === 1) {
+        return {
+          text: "",
+          calls: [
+            {
+              id: "c1",
+              type: "function",
+              function: {
+                name: "web_read",
+                arguments: JSON.stringify({ target: url }),
+              },
+            },
+          ],
+        };
+      }
+      toolReply = messages.find((m) => m.role === "tool")?.content ?? "";
+      delta("这个链接暂时打不开，你可以直接把文字贴给我。");
+      return { text: "这个链接暂时打不开，你可以直接把文字贴给我。", calls: [] };
+    },
+    () => {},
+    undefined,
+    {
+      async search() {
+        throw new DomainError("model_rate_limited");
+      },
+      async read() {
+        throw new DomainError("web_blocked");
+      },
+    },
+  );
+  expect(rounds).toBe(2);
+  expect(JSON.parse(toolReply)).toEqual({ error: "该网页暂时无法读取" });
+  expect(
+    db.queryOne<{ status: string; content: string }>(
+      "SELECT status,content FROM messages WHERE id=?",
+      [sent.turnId],
+    ),
+  ).toEqual({
+    status: "done",
+    content: "这个链接暂时打不开，你可以直接把文字贴给我。",
+  });
+
+  // 搜索限流返回错误对象而非抛异常；空结果搜索同样计入每日配额
+  const limitedTools = new ToolFactory(db, clock, {
+    async search() {
+      throw new DomainError("model_rate_limited");
+    },
+    async read() {
+      throw new DomainError("model_error");
+    },
+  }).build({
+    role: "router",
+    view: { viewerMemberId: "A", scope: "dm" },
+    run: { currentUserText: url },
+  });
+  expect(await limitedTools.execute("web_search", { query: "茶" })).toEqual({
+    error: "联网查询暂时限流，请稍后再试",
+  });
+  expect(await limitedTools.execute("web_read", { target: url })).toEqual({
+    error: "联网查询暂时不可用",
+  });
+
+  const emptyTools = new ToolFactory(db, clock, {
+    async search() {
+      return [];
+    },
+    async read() {
+      return { url, title: "", markdown: "" };
+    },
+  }).build({
+    role: "router",
+    view: { viewerMemberId: "A", scope: "dm" },
+    run: {},
+  });
+  await emptyTools.execute("web_search", { query: "极冷门词" });
+  expect(
+    db.queryOne<{ n: number }>("SELECT count(*) n FROM web_requests")!.n,
+  ).toBe(1);
+
+  // 成员在等待联网返回期间退院，assertViewer 抛出的 forbidden 必须继续上抛
+  const leavingTools = new ToolFactory(db, clock, {
+    async search() {
+      h.leave("A");
+      return [{ title: "茶", url, snippet: "s", summary: "s", publishedAt: null }];
+    },
+    async read() {
+      return { url, title: "茶", markdown: "正文" };
+    },
+  }).build({
+    role: "router",
+    view: { viewerMemberId: "A", scope: "dm" },
+    run: {},
+  });
+  await expect(
+    leavingTools.execute("web_search", { query: "茶" }),
+  ).rejects.toThrow(/^forbidden$/);
+  db.close();
+});

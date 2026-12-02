@@ -547,3 +547,27 @@ test("Eval 按 hostname 识别等价的 DeepSeek 地址", async () => {
   expect(providerForBaseUrl("https://api.deepseek.com/")).toBe("deepseek");
   expect(providerForBaseUrl("https://example.org/v1")).toBe("custom");
 });
+
+test("模型连续调工具时，第五轮不再提供工具，逼出最终答复", async () => {
+  const seen: (unknown[] | undefined)[] = [];
+  const events: string[] = [];
+  const text = await runTurn({
+    model: async (_, options) => {
+      seen.push(options.tools);
+      return options.tools
+        ? { text: "", calls: [call(String(seen.length), "search")] }
+        : { text: "没找到相关内容", calls: [] };
+    },
+    messages: [],
+    definitions: [{ type: "function", function: { name: "search" } }],
+    signal: new AbortController().signal,
+    clock: { now: () => 0 },
+    tools: new Map([["search", { schema: z.object({ q: z.string() }), execute: () => [] }]]),
+    delta: () => {},
+    flush: () => {},
+    finish: (status) => events.push(status),
+  });
+  expect(text).toBe("没找到相关内容");
+  expect(seen.map(Boolean)).toEqual([true, true, true, true, false]);
+  expect(events).toEqual(["done"]);
+});

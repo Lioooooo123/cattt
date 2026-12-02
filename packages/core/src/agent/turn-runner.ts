@@ -34,7 +34,7 @@ export async function runTurn(input: {
       input.signal.throwIfAborted();
       const reply = await input.model(history, {
         signal: input.signal,
-        tools: input.definitions,
+        tools: round === 4 ? undefined : input.definitions,
         delta(text) {
           input.signal.throwIfAborted();
           const offset = content.length;

@@ -1,7 +1,7 @@
 # Super-agent 演进：模型网关、工具工厂、联网与 Router/Worker · 方案
 
 - 日期：2026-12-02
-- 状态：已定稿（初稿经 neon 评审，6 条必改与 3 条取舍意见全部采纳，见第 14 节）；按第 10 节分批由 astra 实施
+- 状态：已定稿（初稿经 neon 评审，见第 14 节）；全部五个工作流已合入 `main`：A 模型网关 #85、C1 联网模块 #84、B 工具工厂 #86、D inbox 与节奏 #87、E 多轮 Worker #88，另有院子动作幂等 #90；每个 PR 经独立审查、必修项修复后合入。界面前后截图（#86 联网提示、#87 主动开关）未补；线上部署与真实 DeepSeek `--mode live` 联调未做
 - 关联：[2026-12-02 Super-agent 演进决策](../决策/2026-12-02-SuperAgent演进与只读联网.md)、[云端 Actor 架构决策](../决策/2026-12-02-云端Actor架构与无向量记忆重构.md)、[云端 Actor 目标架构方案](云端Actor与无向量记忆目标架构-方案-2026-12-02.md)、[2026-11-10 异步 Agent 决策](../决策/2026-11-10-异步Agent.md)
 - 参考：DeepSeek Harness 团队《Exploring Super-agent Design》（2026-10-31，[英译](https://offloop.org/learn/exploring-deepseek-super-agent-design)）；Anthropic《[Building always-on agents](https://claude.com/resources/articles/building-always-on-agents)》（2026-11-13）；DeepSeek [Search & Fetch](https://api-docs.deepseek.com/guides/search/)、[Thinking Mode](https://api-docs.deepseek.com/guides/thinking_mode/)、[Web Tools](https://api-docs.deepseek.com/guides/web_tools/)
 

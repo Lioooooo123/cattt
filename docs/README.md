@@ -145,7 +145,7 @@
 
 | 文件 | 是什么 | 状态 |
 |---|---|---|
-| [方案/SuperAgent演进与工具工厂-方案-2026-12-02.md](方案/SuperAgent演进与工具工厂-方案-2026-12-02.md) | 参考 DeepSeek Super-agent 与 Anthropic always-on agents：模型网关（服务商档案）、按角色组装的工具工厂与渐进式披露、DeepSeek 只读联网、event inbox 与 outbox 节奏、多轮 Worker 与延迟确认 | 已定稿（neon 评审意见全部采纳）；批次 1（A 模型网关、C1 联网模块）实施中 |
+| [方案/SuperAgent演进与工具工厂-方案-2026-12-02.md](方案/SuperAgent演进与工具工厂-方案-2026-12-02.md) | 参考 DeepSeek Super-agent 与 Anthropic always-on agents：模型网关（服务商档案）、按角色组装的工具工厂与渐进式披露、DeepSeek 只读联网、event inbox 与 outbox 节奏、多轮 Worker 与延迟确认 | 全部五个工作流已合入 `main`：A 模型网关 #85、C1 联网模块 #84、B 工具工厂 #86、D inbox 与节奏 #87、E 多轮 Worker #88，另有院子动作幂等 #90；每个 PR 经独立审查、必修项修复后合入。界面前后截图（#86 联网提示、#87 主动开关）未补；线上部署与真实 DeepSeek `--mode live` 联调未做 |
 | [方案/云端Actor与无向量记忆目标架构-方案-2026-12-02.md](方案/云端Actor与无向量记忆目标架构-方案-2026-12-02.md) | 面向外部情侣的 CF Workers + DO(SQLite) + Workflows 拓扑、完整单户/D1 Schema、无向量 L1/L2/L3 预分词 FTS5 记忆引擎、BYOK 信封加密、关系生命周期与 Phase 1–3 落地红线 | Phase 1–3（PR #66–#68）均已合入 `main`；旧版 `server/`/`host/`/macOS 本地宿主已归档至 `archive/r9.8-local-host` 并退役清理；线上部署待推进 |
 | [方案/情侣共享团子目标架构-方案-2026-11-22.md](方案/情侣共享团子目标架构-方案-2026-11-22.md) | 组件、领域、横切规则、数据复制与 peer 行为投递、API 草案、模块去留、R0–R9 和 Bun 打包证据 | 双 Mac 局域网复制与本机模型路线已被 2026-12-02 决策替代；原方案留作 R9.8 历史参考 |
 | [../desktop/macos/README.md](../desktop/macos/README.md) | macOS 菜单栏宿主、Node/PG 打包、本机健康、配对、备份恢复与烟测 | 本机应用与烟测通过；配对成功链路待对应服务端合入，未公证 |

@@ -54,3 +54,12 @@ export const providers: Record<ProviderId, ProviderProfile> = {
   gemini: profile("gemini", { baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", smart: "gemini-2.5-pro", fast: "gemini-2.5-flash" }),
   custom: profile("custom", {}),
 };
+
+export function providerForBaseUrl(baseUrl: string): ProviderId {
+  const host = new URL(baseUrl).hostname;
+  return (
+    Object.values(providers).find(
+      ({ defaults }) => defaults.baseUrl && new URL(defaults.baseUrl).hostname === host,
+    )?.id ?? "custom"
+  );
+}

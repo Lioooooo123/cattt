@@ -517,3 +517,33 @@ test("上游超大错误体只读开头", async () => {
   }
   expect(pulled).toBeLessThan(10);
 });
+
+test("带推理历史的请求失败时不记录上游错误正文", async () => {
+  const logs: unknown[][] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => logs.push(args);
+  try {
+    const client = createClient({
+      key: "k",
+      baseUrl: "https://api.deepseek.com",
+      provider: "deepseek",
+      model: "deepseek-v4-pro",
+      fetcher: async () => new Response('{"error":"bad field 推理标记XYZ"}', { status: 400 }),
+    });
+    await expect(
+      client([{ role: "assistant", content: "", reasoning_content: "推理标记XYZ" }], { signal: new AbortController().signal, delta: () => {} }),
+    ).rejects.toThrow();
+  } finally {
+    console.error = original;
+  }
+  const line = JSON.stringify(logs);
+  expect(line).toContain("400");
+  expect(line).not.toContain("推理标记XYZ");
+});
+
+test("Eval 按 hostname 识别等价的 DeepSeek 地址", async () => {
+  const { providerForBaseUrl } = await import("../src/llm/providers");
+  expect(providerForBaseUrl("https://api.deepseek.com:443")).toBe("deepseek");
+  expect(providerForBaseUrl("https://api.deepseek.com/")).toBe("deepseek");
+  expect(providerForBaseUrl("https://example.org/v1")).toBe("custom");
+});

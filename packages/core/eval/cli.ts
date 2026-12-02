@@ -1,5 +1,5 @@
 import { cases, scenario } from "./suite";
-import { providers } from "../src/llm/providers";
+import { providerForBaseUrl } from "../src/llm/providers";
 import { createClient } from "../src/agent/llm-client";
 import { ContextAssembler } from "../src/context/assembler";
 import { applyExtraction } from "../src/memory/pipeline";
@@ -22,9 +22,7 @@ async function live() {
       catAllowed: false,
     });
     const message = h.send("A", group, "live", text);
-    const provider = Object.values(providers).find(
-      ({ defaults }) => defaults.baseUrl === baseUrl.replace(/\/$/, ""),
-    )?.id ?? "custom";
+    const provider = providerForBaseUrl(baseUrl);
     const ask = (model: string, system: string, content: string) =>
       createClient({ provider, model, key, baseUrl, maxOutputTokens: 512 })(
         [

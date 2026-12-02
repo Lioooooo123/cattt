@@ -193,7 +193,9 @@ export function createClient(config: ClientConfig): Model {
       });
       if (!response.ok || !response.body) {
         // 只记状态码和脱敏后的错误摘要，便于在 Worker 日志里定位服务商拒绝原因。
-        const detail = (await errorExcerpt(response)).split(config.key).join("****");
+        const detail = messages.some((m) => m.reasoning_content)
+          ? "(omitted)"
+          : (await errorExcerpt(response)).split(config.key).join("****");
         console.error("model_http_error", response.status, config.model, detail);
         if (response.status === 401 || response.status === 403)
           throw new DomainError("byok_unauthorized");

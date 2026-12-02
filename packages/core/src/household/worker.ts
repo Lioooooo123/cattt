@@ -32,6 +32,16 @@ const reply = z.strictObject({
   refs: z.array(z.string()).default([]),
   needsSupplement: z.boolean().default(false),
 });
+function parseReply(text: string, calling: boolean) {
+  const body = text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/, "$1");
+  try {
+    return reply.parse(JSON.parse(body));
+  } catch {
+    return body && !calling && !body.startsWith("{")
+      ? { content: body, refs: [], needsSupplement: false }
+      : undefined;
+  }
+}
 function history(rows: Stored[]): ChatMessage[] {
   const cutoff = (rows.at(-1)?.round ?? 0) - 3;
   const summary = rows
@@ -257,10 +267,7 @@ export class WorkerRounds {
       });
       if (!ok) return { kind: "cancelled" };
     }
-    let answer: z.infer<typeof reply> | undefined;
-    try {
-      answer = reply.parse(JSON.parse(result.text));
-    } catch {}
+    const answer = parseReply(result.text, result.calls.length > 0);
     awaitingInput = !closing && answer?.needsSupplement === true;
     let outcome: WorkerOutcome = { kind: "failed" };
     if (!closing || !result.calls.length) {

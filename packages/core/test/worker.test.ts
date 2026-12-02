@@ -360,3 +360,14 @@ test("模型返回前撤权，补充问题不能带出日记；跟进时间不�
   expect(questionAllowed(f.db, f.clock, f.runId, "你日记里的茶花是哪天？")).toBe(false);
   f.db.close();
 });
+
+test("真实模型偶尔直接写正文或包代码块时，按最终答复收尾而不是失败", async () => {
+  for (const [text, content] of [
+    ["周末去半马苏河公园散步吧。", "周末去半马苏河公园散步吧。"],
+    ['```json\n{"content":"去 TOP 中央公园","refs":[]}\n```', "去 TOP 中央公园"],
+  ] as const) {
+    const f = setup(async () => ({ text, calls: [] }));
+    expect(await f.worker.round(f.runId, 1)).toEqual({ kind: "done", content, refs: [] });
+    f.db.close();
+  }
+});

@@ -182,6 +182,27 @@ struct MacSecondaryButton: View {
   }
 }
 
+/// 团子还没吐字时的三点等待；「减少动态效果」打开时静止。
+struct TypingDots: View {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  var body: some View {
+    TimelineView(.periodic(from: .now, by: 0.18)) { context in
+      let step = reduceMotion ? -1 : Int(context.date.timeIntervalSinceReferenceDate / 0.18) % 3
+      HStack(spacing: 4) {
+        ForEach(0..<3, id: \.self) { i in
+          Circle()
+            .fill(MacPalette.ink3)
+            .frame(width: 6, height: 6)
+            .opacity(step < 0 ? 0.6 : (step == i ? 0.9 : 0.3))
+        }
+      }
+      .animation(.easeInOut(duration: 0.18), value: step)
+    }
+    .accessibilityHidden(true)
+  }
+}
+
 enum MacToastKind: Equatable {
   case info, success, error
 }

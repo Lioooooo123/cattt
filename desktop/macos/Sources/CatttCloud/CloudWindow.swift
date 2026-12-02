@@ -51,7 +51,6 @@ import UniformTypeIdentifiers
   @State private var reminderDraft = ""
   @State private var reminderMinutes = 15
   @State private var supplementDrafts: [String: String] = [:]
-  @State private var seatDestination = YardDestination.pond
   @State private var selectedWeather = Weather.sunny
 
   @State private var toast: MacToastState?
@@ -183,19 +182,18 @@ import UniformTypeIdentifiers
   // MARK: - Onboarding Step 1：欢迎与登录
 
   private var loginOnboardingView: some View {
-    ScrollView {
+    centeredScroll {
       VStack(spacing: 24) {
         VStack(spacing: 10) {
           Text("养一只属于你们的猫")
             .font(MacTypo.serif(30, bold: true))
             .foregroundStyle(MacPalette.ink)
-          Text("它有自己的作息、脾气和记忆。这里没有打卡、等级或任务，几天不来它也不会怪你。")
+          Text("它有自己的作息、脾气和记忆。\n这里没有打卡、等级或任务，几天不来它也不会怪你。")
             .font(MacTypo.sans(14))
+            .lineSpacing(3)
             .foregroundStyle(MacPalette.ink3)
             .multilineTextAlignment(.center)
-            .frame(maxWidth: 420)
         }
-        .padding(.top, 36)
 
         if !controller.legacyPendingOps.isEmpty {
           legacyRecoveryBanner
@@ -293,9 +291,20 @@ import UniformTypeIdentifiers
         serverDisclosureCard
           .frame(maxWidth: 460)
       }
-      .padding(.horizontal, 28)
-      .padding(.bottom, 40)
-      .frame(maxWidth: .infinity)
+    }
+  }
+
+  /// 引导页内容在窗口里垂直居中；窗口矮于内容时退回正常滚动。
+  private func centeredScroll<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+    let body = content()
+    return GeometryReader { proxy in
+      ScrollView {
+        body
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(.horizontal, 28)
+          .padding(.vertical, 40)
+          .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+      }
     }
   }
 
@@ -343,19 +352,18 @@ import UniformTypeIdentifiers
   // MARK: - Onboarding Step 2：创建小院 / 输入 6 位邀请码加入
 
   private var householdOnboardingView: some View {
-    ScrollView {
+    centeredScroll {
       VStack(spacing: 26) {
         VStack(spacing: 8) {
           Text("欢迎来到猫猫小院")
             .font(MacTypo.serif(28, bold: true))
             .foregroundStyle(MacPalette.ink)
-          Text("你可以先独自开一间小院，随时再邀请伴侣；或者直接输入对方的 6 位邀请码加入。")
+          Text("可以先独自开一间小院，随时再邀请伴侣；\n也可以直接输入对方的 6 位邀请码加入。")
             .font(MacTypo.sans(14))
+            .lineSpacing(3)
             .foregroundStyle(MacPalette.ink3)
             .multilineTextAlignment(.center)
-            .frame(maxWidth: 460)
         }
-        .padding(.top, 44)
 
         HStack(alignment: .top, spacing: 18) {
           MacCard(padding: 22) {
@@ -363,7 +371,7 @@ import UniformTypeIdentifiers
               Text("创建我的小院")
                 .font(MacTypo.serif(19, bold: true))
                 .foregroundStyle(MacPalette.ink)
-              Text("单人即可启程。建院后会为你准备好「我和团子」单聊和「我们仨」群聊，之后在设置里一键生成 6 位邀请码。")
+              Text("一个人也能开始。建好后会准备「我和团子」单聊和「我们仨」群聊，邀请码随时在设置里生成。")
                 .font(MacTypo.sans(13))
                 .foregroundStyle(MacPalette.ink3)
                 .fixedSize(horizontal: false, vertical: true)
@@ -388,7 +396,7 @@ import UniformTypeIdentifiers
               Text("加入伴侣的小院")
                 .font(MacTypo.serif(19, bold: true))
                 .foregroundStyle(MacPalette.ink)
-              Text("输入伴侣生成的 6 位字母或数字邀请码，即可住进同一个小院。")
+              Text("输入伴侣给你的 6 位邀请码，住进同一个小院。")
                 .font(MacTypo.sans(13))
                 .foregroundStyle(MacPalette.ink3)
                 .fixedSize(horizontal: false, vertical: true)
@@ -433,9 +441,6 @@ import UniformTypeIdentifiers
           }
         }
       }
-      .padding(.horizontal, 28)
-      .padding(.bottom, 40)
-      .frame(maxWidth: .infinity)
     }
   }
 
@@ -456,7 +461,7 @@ import UniformTypeIdentifiers
   private var workspaceView: some View {
     NavigationSplitView {
       sidebarView
-        .navigationSplitViewColumnWidth(min: 210, ideal: 232, max: 270)
+        .navigationSplitViewColumnWidth(min: 210, ideal: 236, max: 280)
     } detail: {
       detailView
         .background(MacPalette.bg)
@@ -512,10 +517,11 @@ import UniformTypeIdentifiers
       ScrollView {
         VStack(alignment: .leading, spacing: 18) {
           sidebarGroup("聊天空间") {
-            ForEach(rooms, id: \.id) { room in
+            ForEach(Array(rooms.enumerated()), id: \.element.id) { index, room in
               sidebarRow(
                 title: room.title,
                 systemImage: room.isGroup ? "bubble.left.and.bubble.right" : "bubble.left",
+                shortcut: index + 1,
                 selected: selection == .room(room.id)
               ) {
                 selection = .room(room.id)
@@ -529,15 +535,16 @@ import UniformTypeIdentifiers
               title: "日记本",
               systemImage: "book.closed",
               badge: diaries.isEmpty ? nil : "\(diaries.count)",
+              shortcut: rooms.count + 1,
               selected: selection == .diary
             ) {
               selection = .diary
             }
-            let openTickets = controller.tickets.filter { ["running", "waiting_input", "queued", "scheduled"].contains($0.status) }.count
             sidebarRow(
               title: "提醒与托付",
               systemImage: "clock",
-              badge: openTickets > 0 ? "\(openTickets)" : nil,
+              badge: openTicketCount > 0 ? "\(openTicketCount)" : nil,
+              shortcut: rooms.count + 2,
               selected: selection == .tickets
             ) {
               selection = .tickets
@@ -546,10 +553,11 @@ import UniformTypeIdentifiers
 
           sidebarGroup("小院管理") {
             sidebarRow(
-              title: "邀请与模型设置",
+              title: "邀请与设置",
               systemImage: "slider.horizontal.3",
-              badge: controller.keyMask == nil ? "未配密钥" : nil,
+              badge: controller.keyMask == nil ? "未配置" : nil,
               badgeAccent: controller.keyMask == nil,
+              shortcut: rooms.count + 3,
               selected: selection == .settings
             ) {
               selection = .settings
@@ -579,6 +587,7 @@ import UniformTypeIdentifiers
     systemImage: String,
     badge: String? = nil,
     badgeAccent: Bool = false,
+    shortcut: Int? = nil,
     selected: Bool,
     action: @escaping () -> Void
   ) -> some View {
@@ -591,11 +600,14 @@ import UniformTypeIdentifiers
         Text(title)
           .font(MacTypo.sans(13.5, weight: selected ? .semibold : .regular))
           .foregroundStyle(selected ? MacPalette.ink : MacPalette.ink2)
-        Spacer()
+          .lineLimit(1)
+        Spacer(minLength: 4)
         if let badge {
           Text(badge)
             .font(MacTypo.sans(11, weight: .medium))
             .monospacedDigit()
+            .lineLimit(1)
+            .fixedSize()
             .foregroundStyle(badgeAccent ? MacPalette.accent : MacPalette.ink3)
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
@@ -615,6 +627,12 @@ import UniformTypeIdentifiers
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
+    .modifier(SidebarShortcut(number: shortcut))
+    .help(shortcut.flatMap { $0 <= 9 ? "\(title)（⌘\($0)）" : nil } ?? title)
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(title)
+    .accessibilityValue(badge ?? "")
+    .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
   }
 
   @ViewBuilder
@@ -622,10 +640,27 @@ import UniformTypeIdentifiers
     switch selection {
     case .diary:
       diaryWorkspaceView
+        .navigationTitle("日记本")
+        .navigationSubtitle(diaries.isEmpty ? "" : "共 \(diaries.count) 篇")
     case .tickets:
       ticketsWorkspaceView
+        .navigationTitle("提醒与托付")
+        .navigationSubtitle(openTicketCount > 0 ? "\(openTicketCount) 件进行中" : "")
+        .toolbar {
+          ToolbarItem(placement: .primaryAction) {
+            Button {
+              runAction("tickets") { try await controller.refreshTickets() }
+            } label: {
+              Label("刷新事项", systemImage: "arrow.clockwise")
+            }
+            .help("刷新事项")
+            .disabled(isLoading("tickets"))
+          }
+        }
     case .settings:
       settingsWorkspaceView
+        .navigationTitle("邀请与设置")
+        .navigationSubtitle("")
     case .room(let roomId):
       chatWorkspaceView(roomId: roomId)
     case nil:
@@ -633,8 +668,28 @@ import UniformTypeIdentifiers
         chatWorkspaceView(roomId: first.id)
       } else {
         settingsWorkspaceView
+          .navigationTitle("邀请与设置")
       }
     }
+  }
+
+  private var openTicketCount: Int {
+    controller.tickets.filter { Self.openTicketStatuses.contains($0.status) }.count
+  }
+
+  private static let openTicketStatuses: Set<String> = ["running", "waiting_input", "queued", "scheduled"]
+
+  private static let reminderPresets: [(minutes: Int, label: String)] = [
+    (5, "5 分钟后"), (15, "15 分钟后"), (30, "半小时后"), (60, "1 小时后"), (120, "2 小时后"), (180, "3 小时后"),
+  ]
+
+  /// 工具栏副标题：团子此刻在哪、在做什么、心情如何，取代原来占两行的院子卡片。
+  private var yardSubtitle: String {
+    guard let yard = controller.yard else { return "正在同步院子里的团子…" }
+    let activity = MacLocalization.activity(yard.activity)
+    let mood = MacLocalization.mood(yard.mood)
+    let parts = [MacLocalization.destination(yard.location), activity] + (activity.contains(mood) ? [] : ["心情\(mood)"])
+    return parts.joined(separator: " · ")
   }
 
   // MARK: - 小院与独立气泡聊天工作区
@@ -645,66 +700,57 @@ import UniformTypeIdentifiers
     let streamingId = messages.last(where: { $0.isCat && $0.status == .streaming })?.id
 
     return VStack(spacing: 0) {
-      // 顶部：小院实况与快捷互动卡片
-      yardRibbonCard
-        .padding(.horizontal, 20)
-        .padding(.top, 14)
-        .padding(.bottom, 10)
-
       // 若未配置 BYOK 密钥，温和提醒并提供一键直达（不阻断逛小院）
       if controller.keyMask == nil {
-        HStack(spacing: 10) {
-          Text("尚未配置家庭对话模型密钥（BYOK），配置后团子就能在这里和你聊天。")
+        HStack(spacing: 8) {
+          Image(systemName: "key")
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(MacPalette.paperInk)
+          Text("还没配置对话模型密钥，配好后团子就能回你话。")
             .font(MacTypo.sans(12.5))
             .foregroundStyle(MacPalette.paperInk)
           Spacer()
-          MacSecondaryButton(title: "去配置模型密钥") {
-            selection = .settings
-          }
+          Button("去设置") { selection = .settings }
+            .buttonStyle(.link)
+            .font(MacTypo.sans(12.5, weight: .medium))
+            .foregroundStyle(MacPalette.accent)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(
-          MacPalette.paper,
-          in: RoundedRectangle(cornerRadius: MacMetrics.radiusCard, style: .continuous)
-        )
-        .overlay(
-          RoundedRectangle(cornerRadius: MacMetrics.radiusCard, style: .continuous)
-            .stroke(MacPalette.paperRule, lineWidth: 1)
-        )
-        .padding(.horizontal, 20)
-        .padding(.bottom, 10)
-      }
-
-      // 会话子顶栏
-      HStack {
-        Text(roomTitle)
-          .font(MacTypo.serif(17, bold: true))
-          .foregroundStyle(MacPalette.ink)
-        Spacer()
-        if controller.hasMoreHistory(in: roomId) && !messages.isEmpty {
-          MacSecondaryButton(
-            title: "加载更早消息",
-            loading: isLoading("older-\(roomId)")
-          ) {
-            runAction("older-\(roomId)") {
-              let count = try await controller.loadOlderMessages(in: roomId)
-              if count == 0 { showToast("已经是最早的聊天记录了。", kind: .info) }
-            }
-          }
+        .padding(.horizontal, 22)
+        .padding(.vertical, 8)
+        .background(MacPalette.paper)
+        .overlay(alignment: .bottom) {
+          Rectangle().fill(MacPalette.paperRule).frame(height: 1)
         }
       }
-      .padding(.horizontal, 22)
-      .padding(.bottom, 6)
-
-      Divider().overlay(MacPalette.divider)
 
       // 气泡消息流
       ScrollViewReader { scroller in
         ScrollView {
-          LazyVStack(alignment: .leading, spacing: 10) {
+          LazyVStack(alignment: .leading, spacing: 0) {
+            if controller.hasMoreHistory(in: roomId) && !messages.isEmpty {
+              Button {
+                runAction("older-\(roomId)") {
+                  let count = try await controller.loadOlderMessages(in: roomId)
+                  if count == 0 { showToast("已经是最早的聊天记录了。", kind: .info) }
+                }
+              } label: {
+                HStack(spacing: 6) {
+                  if isLoading("older-\(roomId)") { ProgressView().controlSize(.small) }
+                  Text(isLoading("older-\(roomId)") ? "正在加载…" : "更早的消息")
+                    .font(MacTypo.sans(12))
+                }
+                .foregroundStyle(MacPalette.ink3)
+                .frame(maxWidth: .infinity, minHeight: 30)
+                .contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
+              .padding(.bottom, 8)
+            }
             if messages.isEmpty {
-              VStack(spacing: 8) {
+              VStack(spacing: 10) {
+                Image(systemName: "bubble.left.and.text.bubble.right")
+                  .font(.system(size: 28, weight: .light))
+                  .foregroundStyle(MacPalette.ink4)
                 Text("还没有消息")
                   .font(MacTypo.serif(17))
                   .foregroundStyle(MacPalette.ink2)
@@ -713,10 +759,12 @@ import UniformTypeIdentifiers
                   .foregroundStyle(MacPalette.ink3)
               }
               .frame(maxWidth: .infinity)
-              .padding(.vertical, 64)
+              .padding(.vertical, 96)
             } else {
-              ForEach(messages) { message in
-                chatBubbleRow(message)
+              ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
+                let startsGroup = index == 0 || messages[index - 1].senderName != message.senderName
+                chatBubbleRow(message, showsSender: startsGroup)
+                  .padding(.top, index == 0 ? 0 : (startsGroup ? 14 : 4))
                   .id(message.id)
               }
             }
@@ -749,176 +797,176 @@ import UniformTypeIdentifiers
 
       Divider().overlay(MacPalette.divider)
 
-      // 底部吸底多行输入栏
-      HStack(alignment: .bottom, spacing: 10) {
+      // 底部吸底多行输入栏：发送键收在输入框里，与 iOS 一致；↩ 发送，⌥↩ 换行。
+      HStack(alignment: .bottom, spacing: 8) {
         TextField("想和团子说什么…", text: $draft, axis: .vertical)
           .lineLimit(1...5)
           .textFieldStyle(.plain)
           .font(MacTypo.sans(14))
           .foregroundStyle(MacPalette.ink)
-          .padding(.horizontal, 14)
-          .padding(.vertical, 10)
-          .background(
-            MacPalette.card,
-            in: RoundedRectangle(cornerRadius: MacMetrics.radiusControl, style: .continuous)
-          )
-          .overlay(
-            RoundedRectangle(cornerRadius: MacMetrics.radiusControl, style: .continuous)
-              .stroke(MacPalette.rule, lineWidth: 1)
-          )
+          .padding(.vertical, 9)
           .onSubmit {
             if streamingId == nil { sendDraft(in: roomId) }
           }
 
-        if let streamingId {
-          MacSecondaryButton(title: "停止生成", systemImage: "stop.fill", destructive: true) {
-            runAction("cancel-turn") {
-              try await controller.cancelTurn(streamingId)
-            }
-          }
-        } else {
-          MacPrimaryButton(
-            title: "发送",
-            disabled: draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-          ) {
+        let canSend = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        Button {
+          if let streamingId {
+            runAction("cancel-turn") { try await controller.cancelTurn(streamingId) }
+          } else {
             sendDraft(in: roomId)
           }
+        } label: {
+          Image(systemName: streamingId == nil ? "arrow.up" : "stop.fill")
+            .font(.system(size: streamingId == nil ? 13 : 10, weight: .bold))
+            .foregroundStyle(MacPalette.accentInk)
+            .frame(width: 26, height: 26)
+            .background(MacPalette.accent, in: Circle())
+            .opacity(canSend || streamingId != nil ? 1 : 0.38)
+            .contentShape(Circle())
         }
+        .buttonStyle(.plain)
+        .disabled(!canSend && streamingId == nil)
+        .keyboardShortcut(.return, modifiers: .command)
+        .help(streamingId == nil ? "发送（↩）" : "停止生成")
+        .accessibilityLabel(streamingId == nil ? "发送" : "停止生成")
+        .padding(.bottom, 5)
       }
+      .padding(.leading, 14)
+      .padding(.trailing, 6)
+      .background(
+        MacPalette.card,
+        in: RoundedRectangle(cornerRadius: MacMetrics.radiusLg, style: .continuous)
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: MacMetrics.radiusLg, style: .continuous)
+          .stroke(MacPalette.rule, lineWidth: 1)
+      )
       .padding(.horizontal, 20)
       .padding(.vertical, 12)
       .background(MacPalette.bg)
     }
+    .navigationTitle(roomTitle)
+    .navigationSubtitle(yardSubtitle)
+    .toolbar { yardToolbar }
   }
 
-  private var yardRibbonCard: some View {
-    MacCard(padding: 14, background: MacPalette.paper.opacity(0.65), border: MacPalette.paperRule) {
-      VStack(alignment: .leading, spacing: 10) {
-        HStack(alignment: .center, spacing: 10) {
-          if let yard = controller.yard {
-            VStack(alignment: .leading, spacing: 3) {
-              Text(
-                "团子在「\(MacLocalization.destination(yard.location))」· \(MacLocalization.activity(yard.activity))"
-              )
-              .font(MacTypo.serif(15.5, bold: true))
-              .foregroundStyle(MacPalette.ink)
-              Text(
-                "心情\(MacLocalization.mood(yard.mood)) · 天气\(MacLocalization.weather(yard.weather)) · 水碗 \(Int(yard.waterLevel * 100))% · 在线 \(max(1, controller.onlineMembers.count)) 人"
-              )
-              .font(MacTypo.sans(12))
-              .monospacedDigit()
-              .foregroundStyle(MacPalette.ink3)
-            }
-          } else {
-            Text("正在同步院子里的团子…")
-              .font(MacTypo.sans(13))
-              .foregroundStyle(MacPalette.ink3)
-          }
-
-          Spacer()
-
-          HStack(spacing: 6) {
-            MacSecondaryButton(title: "倒水", systemImage: "drop", loading: isLoading("pour")) {
-              runAction("pour") {
-                try await controller.act(.pourWater)
-                showToast("给团子倒满水了。", kind: .success)
-              }
-            }
-            MacSecondaryButton(title: "摸摸", systemImage: "hand.raised", loading: isLoading("pet")) {
-              runAction("pet") {
-                try await controller.act(.pet)
-                showToast("团子舒服地晃了晃尾巴。", kind: .info)
-              }
-            }
-          }
+  /// 院子互动收进工具栏：倒水、摸摸常驻，陪坐和天气放进「更多」菜单。
+  @ToolbarContentBuilder
+  private var yardToolbar: some ToolbarContent {
+    ToolbarItemGroup(placement: .primaryAction) {
+      Button {
+        runAction("pour") {
+          try await controller.act(.pourWater)
+          showToast("给团子倒满水了。", kind: .success)
         }
-
-        if controller.yard != nil {
-          HStack(spacing: 10) {
-            HStack(spacing: 6) {
-              Picker("陪坐地点", selection: $seatDestination) {
-                ForEach(YardDestination.allCases, id: \.self) { dest in
-                  Text(MacLocalization.destination(dest)).tag(dest)
-                }
-              }
-              .labelsHidden()
-              .frame(width: 96)
-              MacSecondaryButton(title: "邀它陪坐", loading: isLoading("seat")) {
-                runAction("seat") {
-                  try await controller.act(.inviteSeat(seatDestination))
-                  showToast("已邀请团子来\(MacLocalization.destination(seatDestination))坐一会儿。", kind: .info)
-                }
-              }
-            }
-
-            Spacer()
-
-            HStack(spacing: 4) {
-              ForEach([Weather.sunny, .cloudy, .rain], id: \.self) { w in
-                let active = selectedWeather == w
-                Button {
-                  selectedWeather = w
-                  runAction("weather") {
-                    try await controller.act(.setWeather(w))
-                  }
-                } label: {
-                  Text(MacLocalization.weather(w))
-                    .font(MacTypo.sans(12, weight: active ? .semibold : .regular))
-                    .foregroundStyle(active ? MacPalette.accent : MacPalette.ink3)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(
-                      active ? MacPalette.card : Color.clear,
-                      in: Capsule(style: .continuous)
-                    )
-                }
-                .buttonStyle(.plain)
-              }
-            }
-            .padding(3)
-            .background(MacPalette.inset.opacity(0.8), in: Capsule(style: .continuous))
-          }
-        }
+      } label: {
+        Label("倒水", systemImage: "drop")
       }
+      .help(controller.yard.map { "倒水（水碗 \(Int($0.waterLevel * 100))%）" } ?? "倒水")
+      .disabled(controller.yard == nil || isLoading("pour"))
+
+      Button {
+        runAction("pet") {
+          try await controller.act(.pet)
+          showToast("团子舒服地晃了晃尾巴。", kind: .info)
+        }
+      } label: {
+        Label("摸摸", systemImage: "hand.raised")
+      }
+      .help("摸摸团子")
+      .disabled(controller.yard == nil || isLoading("pet"))
+
+      Menu {
+        Menu("邀它来陪坐") {
+          ForEach(YardDestination.allCases, id: \.self) { dest in
+            Button(MacLocalization.destination(dest)) {
+              runAction("seat") {
+                try await controller.act(.inviteSeat(dest))
+                showToast("已邀请团子来\(MacLocalization.destination(dest))坐一会儿。", kind: .info)
+              }
+            }
+          }
+        }
+        Picker("院子天气", selection: weatherBinding) {
+          ForEach([Weather.sunny, .cloudy, .rain], id: \.self) { w in
+            Text(MacLocalization.weather(w)).tag(w)
+          }
+        }
+        .pickerStyle(.inline)
+      } label: {
+        Label("更多", systemImage: "ellipsis.circle")
+      }
+      .help("陪坐与天气")
+      .disabled(controller.yard == nil)
     }
   }
 
-  private func chatBubbleRow(_ message: CloudProjectedMessage) -> some View {
+  /// 天气先乐观切换，失败时退回云端当前值，避免分段控件停在没生效的选项上。
+  private var weatherBinding: Binding<Weather> {
+    Binding(
+      get: { selectedWeather },
+      set: { w in
+        let previous = selectedWeather
+        selectedWeather = w
+        runAction("weather") {
+          do {
+            try await controller.act(.setWeather(w))
+          } catch {
+            selectedWeather = controller.yard?.weather ?? previous
+            throw error
+          }
+        }
+      }
+    )
+  }
+
+  private func chatBubbleRow(_ message: CloudProjectedMessage, showsSender: Bool) -> some View {
     let isSelf = !message.isCat && message.senderName == "我"
     let failed: CloudError? = {
       if case .failed(let err) = message.status { return err ?? .server }
       return nil
     }()
+    let catFailedEmpty = message.isCat && failed != nil && message.content.isEmpty
+    let thinking = message.isCat && message.content.isEmpty && failed == nil
 
     return HStack(alignment: .top, spacing: 10) {
-      if isSelf { Spacer(minLength: 60) }
+      if isSelf { Spacer(minLength: 80) }
 
       VStack(alignment: isSelf ? .trailing : .leading, spacing: 4) {
-        if !isSelf {
+        if !isSelf && showsSender {
           Text(message.senderName)
             .font(MacTypo.sans(11.5, weight: .medium))
             .foregroundStyle(MacPalette.ink3)
             .padding(.horizontal, 4)
         }
 
-        let bodyText = message.content.isEmpty ? "正在想…" : message.content
-        Text(bodyText)
-          .font(MacTypo.sans(14))
-          .lineSpacing(4)
-          .foregroundStyle(MacPalette.ink)
-          .textSelection(.enabled)
-          .padding(.horizontal, 14)
-          .padding(.vertical, 10)
-          .background(
-            isSelf ? MacPalette.bubbleUser : MacPalette.bubbleCat,
-            in: RoundedRectangle(cornerRadius: MacMetrics.radiusLg, style: .continuous)
-          )
-          .overlay(
-            RoundedRectangle(cornerRadius: MacMetrics.radiusLg, style: .continuous)
-              .stroke(failed != nil ? MacPalette.accent : MacPalette.rule.opacity(0.45), lineWidth: 1)
-          )
-          .macSoftShadow()
-          .opacity(message.status == .sending ? 0.68 : 1)
+        Group {
+          if thinking {
+            TypingDots()
+              .frame(height: 20)
+          } else {
+            Text(catFailedEmpty ? "团子这次没能回话。" : message.content)
+              .font(MacTypo.sans(14))
+              .lineSpacing(4)
+              .foregroundStyle(catFailedEmpty ? MacPalette.ink3 : MacPalette.ink)
+              .textSelection(.enabled)
+          }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(
+          isSelf ? MacPalette.bubbleUser : MacPalette.bubbleCat,
+          in: RoundedRectangle(cornerRadius: MacMetrics.radiusLg, style: .continuous)
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: MacMetrics.radiusLg, style: .continuous)
+            .stroke(failed != nil ? MacPalette.accent.opacity(0.7) : MacPalette.rule.opacity(0.45), lineWidth: 1)
+        )
+        .macSoftShadow()
+        .opacity(message.status == .sending ? 0.68 : 1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(message.senderName)：\(thinking ? "正在想" : (catFailedEmpty ? "没能回话" : message.content))")
 
         if let label = statusLabel(for: message) {
           HStack(spacing: 8) {
@@ -932,27 +980,32 @@ import UniformTypeIdentifiers
               }
               .buttonStyle(.link)
               .font(MacTypo.sans(11.5))
+              .foregroundStyle(MacPalette.accent)
 
               Button("丢弃") {
                 runAction("discard-\(opId)") { try await controller.discardPendingOp(opId) }
               }
               .buttonStyle(.link)
               .font(MacTypo.sans(11.5))
+              .foregroundStyle(MacPalette.accent)
             }
 
-            if let err = failed,
-              err == .byok_unauthorized || err == .byok_quota_exceeded || err == .model_error
+            if let err = failed, message.isCat,
+              controller.keyMask == nil || err == .byok_unauthorized || err == .byok_quota_exceeded
+                || err == .model_error
             {
               Button("去配置密钥") { selection = .settings }
                 .buttonStyle(.link)
                 .font(MacTypo.sans(11.5))
+                .foregroundStyle(MacPalette.accent)
             }
           }
           .padding(.horizontal, 4)
         }
       }
+      .frame(maxWidth: 560, alignment: isSelf ? .trailing : .leading)
 
-      if !isSelf { Spacer(minLength: 60) }
+      if !isSelf { Spacer(minLength: 80) }
     }
   }
 
@@ -961,10 +1014,6 @@ import UniformTypeIdentifiers
   private var diaryWorkspaceView: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 20) {
-        Text("日记本")
-          .font(MacTypo.serif(24, bold: true))
-          .foregroundStyle(MacPalette.ink)
-
         MacCard(padding: 18) {
           VStack(alignment: .leading, spacing: 12) {
             Text("记下今天的一件事")
@@ -1081,22 +1130,6 @@ import UniformTypeIdentifiers
   private var ticketsWorkspaceView: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 20) {
-        HStack {
-          Text("提醒与托付")
-            .font(MacTypo.serif(24, bold: true))
-            .foregroundStyle(MacPalette.ink)
-          Spacer()
-          MacSecondaryButton(
-            title: "刷新事项",
-            systemImage: "arrow.clockwise",
-            loading: isLoading("tickets")
-          ) {
-            runAction("tickets") {
-              try await controller.refreshTickets()
-            }
-          }
-        }
-
         MacCard(padding: 18) {
           VStack(alignment: .leading, spacing: 12) {
             Text("和团子约个时间")
@@ -1105,9 +1138,13 @@ import UniformTypeIdentifiers
             HStack(spacing: 10) {
               TextField("让团子稍后提醒你…", text: $reminderDraft)
                 .textFieldStyle(.roundedBorder)
-              Stepper("\(reminderMinutes) 分钟后", value: $reminderMinutes, in: 1...1440, step: 5)
-                .monospacedDigit()
-                .frame(width: 135)
+              Picker("提醒时间", selection: $reminderMinutes) {
+                ForEach(Self.reminderPresets, id: \.minutes) { preset in
+                  Text(preset.label).tag(preset.minutes)
+                }
+              }
+              .labelsHidden()
+              .fixedSize()
               MacPrimaryButton(
                 title: "记下提醒",
                 loading: isLoading("new-reminder"),
@@ -1123,7 +1160,8 @@ import UniformTypeIdentifiers
                   _ = try await controller.createReminder(
                     in: targetRoom, content: text, dueAt: dueAt)
                   reminderDraft = ""
-                  showToast("已记下提醒，\(minutes) 分钟后团子会来叫你。", kind: .success)
+                  let label = Self.reminderPresets.first { $0.minutes == minutes }?.label ?? "\(minutes) 分钟后"
+                  showToast("已记下提醒，\(label)团子会来叫你。", kind: .success)
                 }
               }
             }
@@ -1166,7 +1204,7 @@ import UniformTypeIdentifiers
                         in: Capsule()
                       )
                     Spacer()
-                    if ["running", "waiting_input", "queued", "scheduled"].contains(ticket.status) {
+                    if Self.openTicketStatuses.contains(ticket.status) {
                       MacSecondaryButton(title: "取消", destructive: true) {
                         runAction("cancel-ticket-\(ticket.id)") {
                           try await controller.cancelTicket(ticket.id)
@@ -1217,10 +1255,6 @@ import UniformTypeIdentifiers
   private var settingsWorkspaceView: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 20) {
-        Text("邀请与模型设置")
-          .font(MacTypo.serif(24, bold: true))
-          .foregroundStyle(MacPalette.ink)
-
         if !controller.legacyPendingOps.isEmpty {
           legacyRecoveryBanner
         }
@@ -1652,12 +1686,28 @@ import UniformTypeIdentifiers
     case .sending: return "发送中…"
     case .streaming: return "回复中…"
     case .stopped: return "已停止"
-    case .failed(let error): return error?.localizedMessage ?? "发送失败"
+    case .failed(let error):
+      if let error { return error.localizedMessage }
+      if message.isCat { return controller.keyMask == nil ? "还没配置模型密钥" : "回复失败" }
+      return "发送失败"
     case .sent, .done: return nil
     }
   }
 
   private static func todayKey() -> String {
     dayFormatter.string(from: Date())
+  }
+}
+
+/// 侧栏前九项绑定 ⌘1…⌘9，与系统邮件、备忘录的侧栏切换习惯一致。
+private struct SidebarShortcut: ViewModifier {
+  let number: Int?
+
+  func body(content: Content) -> some View {
+    if let number, (1...9).contains(number) {
+      content.keyboardShortcut(KeyEquivalent(Character(String(number))), modifiers: .command)
+    } else {
+      content
+    }
   }
 }

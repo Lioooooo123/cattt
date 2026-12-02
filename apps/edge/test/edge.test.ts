@@ -1654,4 +1654,9 @@ it("院子动作按 Idempotency-Key 重放时不重复推进状态与伴侣事�
     await rows("SELECT count(*) n FROM agent_events WHERE source='partner_action'"),
   ).toEqual([{ n: 1 }]);
   expect(await rows("SELECT count(*) n FROM yard_action_ops")).toEqual([{ n: 1 }]);
+  const reused = await api("yard/action", h.a.accessToken, { type: "pet" }, "POST", {
+    "Idempotency-Key": "op-1",
+  });
+  expect(reused.status).toBe(409);
+  expect(await rows("SELECT value_json FROM soul_state")).toEqual(before);
 });

@@ -392,12 +392,16 @@ export class HouseholdDO extends DurableObject<Env> {
       const key = c.req.header("Idempotency-Key");
       const intent = this.db.transaction(() => {
         const replay = key
-          ? this.db.queryOne<{ response_json: string }>(
-              "SELECT response_json FROM yard_action_ops WHERE member_id=? AND op_key=?",
+          ? this.db.queryOne<{ request_json: string; response_json: string }>(
+              "SELECT request_json,response_json FROM yard_action_ops WHERE member_id=? AND op_key=?",
               [c.var.member, key],
             )
           : null;
-        if (replay) return JSON.parse(replay.response_json);
+        if (replay) {
+          if (replay.request_json !== JSON.stringify(action))
+            throw new DomainError("conflict");
+          return JSON.parse(replay.response_json);
+        }
         const result = this.advance(false, interaction);
         if (interaction)
           recordForPartner(
@@ -412,9 +416,10 @@ export class HouseholdDO extends DurableObject<Env> {
           this.db.exec("DELETE FROM yard_action_ops WHERE created_at<?", [
             now - 86400000,
           ]);
-          this.db.exec("INSERT INTO yard_action_ops VALUES(?,?,?,?)", [
+          this.db.exec("INSERT INTO yard_action_ops VALUES(?,?,?,?,?)", [
             c.var.member,
             key,
+            JSON.stringify(action),
             JSON.stringify(result),
             now,
           ]);

@@ -1635,6 +1635,8 @@ it("转告单轮只读授权来源，提醒零模型直发", async () => {
         .one().n,
     ).toBe(1);
   });
+});
+
 it("院子动作按 Idempotency-Key 重放时不重复推进状态与伴侣事件", async () => {
   const h = await home();
   const rows = (sql: string) =>

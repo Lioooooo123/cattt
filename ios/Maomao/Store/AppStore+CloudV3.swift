@@ -697,10 +697,9 @@ extension AppStore {
             var waitingNow = false
             var mapped: [ChatMessage] = []
             for item in projected {
-                var displayText = item.content
-                if !item.isCat, isGroup, item.senderMemberId != session.currentUserId, item.senderName != "我" {
-                    displayText = "[\(item.senderName)] \(item.content)"
-                }
+                let displayText = item.content
+                let partnerName = (!item.isCat && isGroup && item.senderMemberId != session.currentUserId && item.senderName != "我")
+                    ? item.senderName : nil
                 let state: ChatMessage.State
                 switch item.status {
                 case .sending:
@@ -732,7 +731,8 @@ extension AppStore {
                         text: displayText,
                         state: state,
                         serverID: item.isPending ? nil : item.id,
-                        clientMessageID: item.clientOpId
+                        clientMessageID: item.clientOpId,
+                        partnerName: partnerName
                     )
                 )
             }

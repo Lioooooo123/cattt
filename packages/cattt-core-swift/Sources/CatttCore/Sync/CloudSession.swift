@@ -25,8 +25,8 @@ import Foundation
   private let ownedSession: URLSession?
   private var deltaNotifyTask: Task<Void, Never>?
   private var realtimeSyncTask: Task<Void, Never>?
+  private var realtimeSyncToken: UUID?
   private var needsAnotherRealtimeSync = false
-  private var lastRefreshAt: Date = .distantPast
 
   private static func makeDefaultSession() -> URLSession {
     let config = URLSessionConfiguration.ephemeral
@@ -104,20 +104,29 @@ import Foundation
       needsAnotherRealtimeSync = true
       return
     }
+    let token = UUID()
+    realtimeSyncToken = token
     realtimeSyncTask = Task { @MainActor [weak self] in
       guard let self else { return }
-      defer { self.realtimeSyncTask = nil }
+      // 被 login/invalidate 取消后若已排上新任务，旧任务退出时不能把新任务的引用清掉。
+      defer { if self.realtimeSyncToken == token { self.realtimeSyncTask = nil } }
+      var failures = 0
       repeat {
         self.needsAnotherRealtimeSync = false
-        guard self.isActive(generation) else { return }
+        guard self.isActive(generation), !Task.isCancelled else { return }
         do {
           try await self.sync.synchronize()
           try await self.updateSnapshot(generation)
           guard self.isActive(generation) else { return }
+          failures = 0
           self.pruneStreamCache()
           self.bumpData()
         } catch {
-          return
+          // 短暂失败退避重试几次；仍失败时连接多半也断了，交给重连后的 refresh 兜底。
+          guard !(error is CancellationError), failures < 3 else { return }
+          failures += 1
+          do { try await Task.sleep(nanoseconds: UInt64(failures) * 500_000_000) } catch { return }
+          self.needsAnotherRealtimeSync = true
         }
       } while self.needsAnotherRealtimeSync
     }
@@ -153,7 +162,6 @@ import Foundation
     defer { transitioning = false }
     epoch = UUID()
     verifiedOwnerUserId = nil
-    lastRefreshAt = .distantPast
     deltaNotifyTask?.cancel()
     deltaNotifyTask = nil
     realtimeSyncTask?.cancel()
@@ -186,8 +194,6 @@ import Foundation
       onConnect: { [weak self] in
         guard let self else { throw CancellationError() }
         guard self.isActive(generation) else { throw CancellationError() }
-        // Avoid redundant immediate refresh when openYard() just completed a refresh < 1.5s ago.
-        if Date().timeIntervalSince(self.lastRefreshAt) < 1.5, self.snapshot != nil { return }
         try await self.refresh()
       },
       receive: { [weak self] event in
@@ -277,7 +283,6 @@ import Foundation
     guard isActive(generation) else { throw CancellationError() }
     try Task.checkCancellation()
     try await updateYard(yardState.intent, generation: generation)
-    lastRefreshAt = Date()
     pruneStreamCache()
     bumpData()
   }
@@ -290,7 +295,7 @@ import Foundation
     try await projectYard?(intent)
   }
 
-  private func receive(_ event: RealtimeEvent) async throws {
+  func receive(_ event: RealtimeEvent) async throws {
     let generation = epoch
     guard isActive(generation) else { return }
     try stream.apply(event)
@@ -560,7 +565,6 @@ import Foundation
     exhaustedHistory = []
     syncedUnknownTurns = []
     verifiedOwnerUserId = nil
-    lastRefreshAt = .distantPast
     signedIn = false
     currentUserId = nil
     needsHousehold = false

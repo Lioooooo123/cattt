@@ -70,6 +70,7 @@ final class YardWebController: NSObject, ObservableObject, WKNavigationDelegate 
     private var needsReloadOnActive = false
     private var crashTimestamps: [TimeInterval] = []
     private var lastCoverCaptureAt: TimeInterval = 0
+    private var lastCoverCaptureKey = ""
     private var visualGate = YardVisualGate()
     var canSendCommands: Bool { !stopped && visualGate.allowsCommands(ready: ready) }
     func needsWatchdogFailure(active: Bool) -> Bool { !stopped && visualGate.needsWatchdogFailure(active: active) }
@@ -84,10 +85,12 @@ final class YardWebController: NSObject, ObservableObject, WKNavigationDelegate 
     }
     func captureCover(exportName: String? = nil) {
         guard surfaceReady, !stopped, sharedWorld == nil else { return }
-        let now = ProcessInfo.processInfo.systemUptime
-        if exportName == nil, now - lastCoverCaptureAt < 45 { return }
-        lastCoverCaptureAt = now
         let page = identity.pageID, key = coverKey
+        let now = ProcessInfo.processInfo.systemUptime
+        // 同一天色/天气的封面 45 秒内只截一次；换了 key 立即截，避免下次打开盖上旧天色。
+        if exportName == nil, key == lastCoverCaptureKey, now - lastCoverCaptureAt < 45 { return }
+        lastCoverCaptureAt = now
+        lastCoverCaptureKey = key
         let coverDir = Self.coverDirectory
         let configuration = WKSnapshotConfiguration()
         configuration.snapshotWidth = 240

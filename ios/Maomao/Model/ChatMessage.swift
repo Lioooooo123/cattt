@@ -28,6 +28,8 @@ struct ChatMessage: Identifiable, Equatable {
     var serverSequence: Int?
     var clientMessageID: String?
     var diaryEntryID: String?
+    /// 云端群聊里伴侣发的消息：发送者昵称。nil 表示自己发的或猫的回复。
+    var partnerName: String?
 
     var isCat: Bool { role == .cat }
 

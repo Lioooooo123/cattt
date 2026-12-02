@@ -74,7 +74,7 @@ struct MeView: View {
 
     private var accountSection: some View {
         VStack(alignment: .leading, spacing: 11) {
-            SectionTitle(text: "云端小院")
+            SectionTitle(text: BackendConfig.cloudV3EntryEnabled ? "云端小院" : "和团子的账号")
             if let chat = store.v2Chat {
                 Text("已连接\(chat.connection.identity.household.name) · \(chat.connection.identity.member.displayName)")
                     .font(Typo.sans(14)).foregroundStyle(Palette.ink2)
@@ -89,6 +89,8 @@ struct MeView: View {
                     TextLink(text: "使用家庭邀请链接", size: 13) { store.openPairing() }
                     TextLink(text: "解除配对", size: 13, color: Palette.ink3) { confirmsUnpair = true }
                 }
+            } else if !BackendConfig.cloudV3EntryEnabled {
+                TextLink(text: "连接家里的电脑", size: 14) { store.openPairing() }
             } else {
                 ListContainer {
                     Button { showsCloudSheet = true } label: {

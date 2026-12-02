@@ -143,19 +143,21 @@ struct WelcomeStep: View {
                         .tracking(track(0.1, 16))
                 }
 
-                Button {
-                    store.showsCloudV3Connect = true
-                } label: {
-                    HStack(spacing: 5) {
-                        Text("已有云端小院？去登录或输入邀请码")
-                            .font(Typo.sans(13))
-                            .foregroundStyle(Palette.ink3)
-                        Icons.chevronRight(size: IconSize.sm, color: Palette.ink3)
+                if BackendConfig.cloudV3EntryEnabled {
+                    Button {
+                        store.showsCloudV3Connect = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text("已有云端小院？去登录或输入邀请码")
+                                .font(Typo.sans(13))
+                                .foregroundStyle(Palette.ink3)
+                            Icons.chevronRight(size: IconSize.sm, color: Palette.ink3)
+                        }
+                        .frame(minHeight: Metrics.minTap)
+                        .contentShape(Rectangle())
                     }
-                    .frame(minHeight: Metrics.minTap)
-                    .contentShape(Rectangle())
+                    .buttonStyle(PressScaleStyle())
                 }
-                .buttonStyle(PressScaleStyle())
             }
             .padding(.horizontal, 30)
             .padding(.bottom, max(insets.bottom, 16) + 22)

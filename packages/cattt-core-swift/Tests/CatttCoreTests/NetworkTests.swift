@@ -1194,4 +1194,73 @@ final class NetworkTests: XCTestCase {
     let opsAfterReplay = await MainActor.run { replaySession.pendingOps }
     XCTAssertTrue(opsAfterReplay.isEmpty)
   }
+
+  func testRealtimeTurnDoneSyncRetriesAfterTransientFailure() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [MockHTTP.self]
+    let tokens = InMemoryTokenStore()
+    tokens.write(Tokens(accessToken: "a", refreshToken: "r", userId: "u1"))
+    let session = try await MainActor.run {
+      try CloudSession(
+        baseURL: URL(string: "https://cat.invalid")!,
+        path: dir.appendingPathComponent("cloud.sqlite").path, tokens: tokens,
+        session: URLSession(configuration: config))
+    }
+    var syncCalls = 0
+    var delivered = false
+    MockHTTP.route = { request in
+      switch request.url!.path {
+      case "/api/bootstrap":
+        return (
+          200,
+          #"{"latestSeq":0,"members":[],"conversations":[],"diaries":[],"catDiaries":[],"soul":[],"snapshots":[]}"#
+        )
+      case "/api/sync":
+        syncCalls += 1
+        if syncCalls == 1 { return (503, #"{"error":"unavailable"}"#) }
+        if delivered { return (200, "[]") }
+        delivered = true
+        return (
+          200,
+          #"[{"seq":1,"entity_type":"message","entity_id":"t1","op":"upsert","payload_json":"{\"id\":\"t1\",\"conversation_id\":\"dm\",\"sender_kind\":\"cat\",\"content\":\"好\",\"created_at\":1}"}]"#
+        )
+      default:
+        return (200, "[]")
+      }
+    }
+    try await session.receive(
+      RealtimeEvent(
+        type: "turn.done", turnId: "t1", messageId: nil, conversationId: "dm", content: nil,
+        delta: nil, offset: nil, error: nil, intent: nil, members: nil, id: nil))
+    var stored: JSONValue?
+    for _ in 0..<60 {
+      stored = await MainActor.run { session.snapshot?.rows["message"]?["t1"]?["content"] }
+      if stored != nil { break }
+      try await Task.sleep(nanoseconds: 100_000_000)
+    }
+    XCTAssertEqual(stored, .string("好"), "transient /sync failure after turn.done must be retried")
+    XCTAssertGreaterThanOrEqual(syncCalls, 2)
+  }
+
+  func testDeletedDiaryNoLongerResolvesFromClientOpIndex() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = try LocalStore(path: dir.appendingPathComponent("cloud.sqlite").path)
+    try await store.applySyncEvents([
+      SyncEvent(
+        seq: 1, entity_type: "diary", entity_id: "d1", op: "upsert",
+        payload_json: #"{"id":"d1","client_op_id":"op-create","content":"x"}"#)
+    ])
+    let resolved = try await store.resolveDiaryCloudId(forCreateOpId: "op-create")
+    XCTAssertEqual(resolved, "d1")
+    try await store.applySyncEvents([
+      SyncEvent(seq: 2, entity_type: "diary", entity_id: "d1", op: "delete", payload_json: "{}")
+    ])
+    let afterDelete = try await store.resolveDiaryCloudId(forCreateOpId: "op-create")
+    XCTAssertNil(afterDelete)
+  }
 }

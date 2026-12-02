@@ -17,15 +17,10 @@ struct MessageRow: View {
             : availableWidth * 0.76
     }
 
-    /// 群聊中伴侣消息前缀 `[成员名] 正文` 拆成眉标与纯正文，避免硬塞在气泡内。
+    /// 群聊中伴侣消息的发送者走结构化字段做眉标，不从正文里猜。
     private var senderAndBody: (sender: String?, body: String) {
-        let raw = message.displayText
-        if !message.isCat, raw.hasPrefix("["), let close = raw.firstIndex(of: "]") {
-            let name = String(raw[raw.index(after: raw.startIndex)..<close]).trimmingCharacters(in: .whitespaces)
-            let rest = String(raw[raw.index(after: close)...]).trimmingCharacters(in: .whitespaces)
-            if !name.isEmpty && !rest.isEmpty { return (name, rest) }
-        }
-        return (nil, raw)
+        let name = message.isCat ? nil : message.partnerName?.trimmingCharacters(in: .whitespaces)
+        return (name?.isEmpty == false ? name : nil, message.displayText)
     }
 
     /// 回复里的空行拆成几个气泡，像连着说了几句。

@@ -358,7 +358,7 @@ final class WorldEngine: ObservableObject {
         if uses3D {
             if enabled && foreground { startSlowTimerIfNeeded() } else { stopSlowTimer() }
         } else {
-            displayLink?.isPaused = !enabled || !foreground || !home
+            displayLink?.isPaused = !enabled || !foreground
         }
         simulation.setPaused(!enabled || !foreground || manuallyPaused)
         yard3D?.setActive(home && enabled && foreground && !manuallyPaused)

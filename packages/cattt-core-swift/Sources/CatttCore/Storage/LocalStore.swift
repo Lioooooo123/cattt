@@ -305,6 +305,7 @@ public actor LocalStore {
         if cachedRows != nil {
           cachedRows?[kind]?.removeValue(forKey: id)
         }
+        if kind == "diary" { diaryIdByClientOp = diaryIdByClientOp.filter { $0.value != id } }
       case .upsert(let kind, let id, let row):
         if cachedRows != nil {
           cachedRows?[kind, default: [:]][id] = row

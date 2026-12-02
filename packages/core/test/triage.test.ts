@@ -127,3 +127,40 @@ test("研判托付只创建一次，关闭或来源撤回后不发布", () => {
   expect(db.query("SELECT id FROM agent_events")).toEqual([]);
   expect(db.query("SELECT member_id FROM member_settings")).toEqual([]);
 });
+
+test("认领后登记恢复唤醒；模型输入只含仍有效的事件；推断托付发布前复核开关", async () => {
+  const { db, h, clock } = scenario();
+  const { triageInput } = await import("../src/household/triage");
+  setProactive(db, clock.now(), "B", true);
+  const id = h.saveDiary("A", {
+    date: "2026-12-02",
+    content: "日记",
+    catAllowed: true,
+  });
+  db.exec("UPDATE scheduled_jobs SET status='done' WHERE id='triage'");
+  const [entry] = claimTriage(db, clock, "b1");
+  expect(
+    db.queryOne<{ run_at: number; status: string }>(
+      "SELECT run_at,status FROM scheduled_jobs WHERE id='triage'",
+    ),
+  ).toEqual({ run_at: clock.now() + 600001, status: "pending" });
+  h.saveDiary("A", { id, date: "2026-12-02", content: "日记", catAllowed: false });
+  expect(triageInput(db, "b1")).toEqual([]);
+  recordPartnerAction(db, clock, {
+    memberId: "B",
+    dedupeKey: "w",
+    payload: { type: "pour_water" },
+  });
+  const [water] = claimTriage(db, clock, "b2");
+  expect(triageInput(db, "b2").map((e) => e.id)).toEqual([water!.id]);
+  applyTriage(db, clock, "b2", [
+    { eventId: water!.id, decision: "ticket", reason: "安排", ticketSpec: { content: "照看小院" } },
+  ]);
+  const run = db.queryOne<{ run_id: string; spec: string }>(
+    "SELECT r.run_id,t.spec_json spec FROM ticket_runs r JOIN tickets t ON t.id=r.ticket_id WHERE t.creator_member_id='B'",
+  )!;
+  expect(JSON.parse(run.spec).origin).toBe("triage");
+  setProactive(db, clock.now(), "B", false);
+  expect(h.submitWorkflowReport(run.run_id, { content: "看好了" })).toBeNull();
+  expect(entry).toBeTruthy();
+});

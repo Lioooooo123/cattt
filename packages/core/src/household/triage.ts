@@ -30,15 +30,34 @@ export function recordPartnerAction(
         now,
       ],
     );
-    if (row && pending)
-      db.exec(
-        `INSERT INTO scheduled_jobs VALUES('triage','triage_debounce',?,?,'pending',?,?)
+    if (row && pending) wakeTriage(db, clock, now + 60000);
+  });
+}
+function wakeTriage(db: SqlDriver, clock: Clock, at: number) {
+  const now = clock.now();
+  db.exec(
+    `INSERT INTO scheduled_jobs VALUES('triage','triage_debounce',?,?,'pending',?,?)
       ON CONFLICT(id) DO UPDATE SET run_at=CASE WHEN status='pending' THEN min(run_at,excluded.run_at) ELSE excluded.run_at END,
       payload_json=CASE WHEN status='pending' THEN payload_json ELSE excluded.payload_json END,
       created_at=CASE WHEN status='pending' THEN created_at ELSE excluded.created_at END,status='pending',updated_at=excluded.updated_at`,
-        [now + 60000, JSON.stringify({ runId: row.id }), now, now],
-      );
-  });
+    [at, JSON.stringify({ runId: uuidv7(clock) }), now, now],
+  );
+}
+function stillRelevant(db: SqlDriver, e: EventRow) {
+  if (!settings(db, e.member_id)?.allow_proactive) return false;
+  const payload = JSON.parse(e.payload_json);
+  return (
+    payload.type !== "diary" ||
+    !!db.queryOne(
+      "SELECT 1 FROM diaries WHERE id=? AND rev=? AND cat_allowed=1 AND deleted_at IS NULL",
+      [payload.id, payload.rev],
+    )
+  );
+}
+export function triageInput(db: SqlDriver, batchId: string) {
+  return batchEvents(db, batchId).filter(
+    (e) => e.status === "processing" && stillRelevant(db, e),
+  );
 }
 export function recordForPartner(
   db: SqlDriver,
@@ -78,11 +97,13 @@ export function claimTriage(db: SqlDriver, clock: Clock, batchId: string) {
       "UPDATE agent_events SET status='pending',batch_id=NULL,processed_at=NULL WHERE status='processing' AND processed_at<?",
       [now - 600000],
     );
-    if (!batchEvents(db, batchId).length)
+    if (!batchEvents(db, batchId).length) {
       db.exec(
         "UPDATE agent_events SET batch_id=?,status='processing',processed_at=? WHERE status='pending'",
         [batchId, now],
       );
+      if (batchEvents(db, batchId).length) wakeTriage(db, clock, now + 600001);
+    }
     return batchEvents(db, batchId);
   });
 }
@@ -128,28 +149,23 @@ export function applyTriage(
         "UPDATE agent_events SET decision_json=?,status='done',processed_at=? WHERE id=?",
         [JSON.stringify(d), now, e.id],
       );
-      if (d.decision === "ignore" || !settings(db, memberId)?.allow_proactive)
-        continue;
-      const payload = JSON.parse(e.payload_json);
-      if (
-        payload.type === "diary" &&
-        !db.queryOne(
-          "SELECT 1 FROM diaries WHERE id=? AND rev=? AND cat_allowed=1 AND deleted_at IS NULL",
-          [payload.id, payload.rev],
-        )
-      )
-        continue;
+      if (d.decision === "ignore" || !stillRelevant(db, e)) continue;
       const target = db.queryOne<{ id: string }>(
         "SELECT id FROM conversations WHERE owner_member_id=? AND status='active'",
         [memberId],
       );
       if (!target) continue;
-      if (d.decision === "ticket" && d.ticketSpec)
-        createTicket(db, clock, memberId, {
+      if (d.decision === "ticket" && d.ticketSpec) {
+        const { id } = createTicket(db, clock, memberId, {
           kind: "delegation",
           target: target.id,
           content: d.ticketSpec.content,
         });
+        db.exec(
+          "UPDATE tickets SET spec_json=json_set(spec_json,'$.origin','triage') WHERE id=?",
+          [id],
+        );
+      }
       if (
         d.decision === "speak" &&
         d.draft &&

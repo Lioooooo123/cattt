@@ -15,6 +15,7 @@ import { isConfidential } from "../memory/pipeline";
 import { insertMessage } from "../storage/messages";
 import { publishCatDiary } from "../storage/cat-diaries";
 import { activeMembers } from "../storage/members";
+import { settings } from "./attention";
 import { wrapUntrusted } from "../web/guard";
 const reportSchema = z.strictObject({
   content: z.string().trim().min(1),
@@ -83,8 +84,11 @@ function publicationAllowed(
     .object({
       urgent: z.boolean().optional(),
       artifact: z.enum(["message", "cat_diary"]).optional(),
+      origin: z.literal("triage").optional(),
     })
     .parse(JSON.parse(t.spec_json));
+  if (spec.origin && !settings(db, t.creator_member_id)?.allow_proactive)
+    return false;
   const refs: SourceRef[] = JSON.parse(t.source_refs_json);
   const relay = t.kind === "relay";
   if (

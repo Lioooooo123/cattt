@@ -159,7 +159,10 @@ export class HouseholdDO extends DurableObject<Env> {
       const body = z
         .strictObject({ allowProactive: z.boolean() })
         .parse(await c.req.json());
-      setProactive(this.db, clock.now(), c.var.member, body.allowProactive);
+      this.db.transaction(() => {
+        assertViewer(this.db, { viewerMemberId: c.var.member, scope: "dm" });
+        setProactive(this.db, clock.now(), c.var.member, body.allowProactive);
+      });
       return c.json(body);
     });
     app.get("/bootstrap", (c) => c.json(this.service.bootstrap(c.var.member)));
@@ -647,20 +650,24 @@ export class HouseholdDO extends DurableObject<Env> {
         report_json: string;
         target_conversation_id: string;
         kind: string;
+        origin: string | null;
       }>(
-        "SELECT r.report_json,t.target_conversation_id,t.kind FROM ticket_runs r JOIN tickets t ON t.id=r.ticket_id WHERE r.run_id=?",
+        "SELECT r.report_json,t.target_conversation_id,t.kind,json_extract(t.spec_json,'$.origin') origin FROM ticket_runs r JOIN tickets t ON t.id=r.ticket_id WHERE r.run_id=?",
         [runId],
       )!;
       this.broadcastToScope(this.owner(r.target_conversation_id), {
         type: "workflow.published",
         id,
       });
+      const diary =
+        typeof report === "object" && !!report && "diaryDate" in report;
       this.ctx.waitUntil(
         notifyPublished(
           this.env,
           (JSON.parse(r.report_json).recipients as string[]).filter(
             (memberId) =>
               !this.online().includes(memberId) &&
+              (!diary || !!settings(this.db, memberId)?.allow_proactive) &&
               shouldPush({
                 db: this.db,
                 now: clock.now(),
@@ -668,12 +675,7 @@ export class HouseholdDO extends DurableObject<Env> {
                 kind:
                   r.kind === "reminder"
                     ? "reminder"
-                    : r.kind === "delegation" &&
-                        !(
-                          report &&
-                          typeof report === "object" &&
-                          "diaryDate" in report
-                        )
+                    : r.kind === "delegation" && !diary && !r.origin
                       ? "report"
                       : "system",
               }),

@@ -1,6 +1,6 @@
 import {
   applyTriage,
-  batchEvents,
+  triageInput,
   type Clock,
   type SqlDriver,
   type createModelGateway,
@@ -12,9 +12,7 @@ export async function runTriage(
   gateway: ReturnType<typeof createModelGateway>,
   batchId: string,
 ) {
-  const events = batchEvents(db, batchId).filter(
-    (e) => e.status === "processing",
-  );
+  const events = triageInput(db, batchId);
   if (events.length) {
     const model = gateway.model({
       slot: "fast",

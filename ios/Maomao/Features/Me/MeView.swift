@@ -6,7 +6,15 @@ struct MeView: View {
     @EnvironmentObject private var store: AppStore
 
     @State private var showsAgreements = false
+    @State private var showsCloudSheet = false
     @State private var confirmsUnpair = false
+
+    private var appVersion: String {
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String
+        if let short, let build, !build.isEmpty, build != short { return "\(short) (\(build))" }
+        return short ?? "1.0"
+    }
 
     var body: some View {
         ScrollView {
@@ -16,9 +24,9 @@ struct MeView: View {
                 VStack(alignment: .leading, spacing: 28) {
                     accountSection
                     howWeGetAlong
-                    whatItRemembers
-                    if store.v2Work != nil || store.backend.isRemote { agreements }
-                    if store.v2Chat == nil && store.backend.isRemote { proactiveSettings }
+                    if !store.backend.isCloudV3 { whatItRemembers }
+                    if store.v2Work != nil || store.backend.isLegacyRemote { agreements }
+                    if store.v2Chat == nil && store.backend.isLegacyRemote { proactiveSettings }
                     settings
                 }
                 .padding(.horizontal, 24)
@@ -32,10 +40,19 @@ struct MeView: View {
         .presentationDragIndicator(.visible)
         .presentationBackground(Palette.bg)
         .preferredColorScheme(.light)
-        .task { if store.v2Chat == nil { await store.refreshProactivePermission() } }
+        .task {
+            if store.v2Chat == nil && store.backend.isLegacyRemote {
+                await store.refreshProactivePermission()
+            } else if store.backend.isCloudV3 {
+                store.fetchCloudV3ByokStatus()
+            }
+        }
         .sheet(isPresented: $showsAgreements) {
             if let work = store.v2Work { V2AgreementsView(work: work) }
             else { AgreementsView().environmentObject(store) }
+        }
+        .sheet(isPresented: $showsCloudSheet) {
+            CloudV3Sheet().environmentObject(store)
         }
         .sheet(isPresented: $store.showsMemoryControls) {
             if let resources = store.v2Chat?.resources { V2MemoryCenterView(resources: resources) }
@@ -56,8 +73,8 @@ struct MeView: View {
     }
 
     private var accountSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionTitle(text: "和团子的账号")
+        VStack(alignment: .leading, spacing: 11) {
+            SectionTitle(text: "云端小院")
             if let chat = store.v2Chat {
                 Text("已连接\(chat.connection.identity.household.name) · \(chat.connection.identity.member.displayName)")
                     .font(Typo.sans(14)).foregroundStyle(Palette.ink2)
@@ -73,10 +90,52 @@ struct MeView: View {
                     TextLink(text: "解除配对", size: 13, color: Palette.ink3) { confirmsUnpair = true }
                 }
             } else {
-                TextLink(text: "连接家里的电脑", size: 14) { store.openPairing() }
+                ListContainer {
+                    Button { showsCloudSheet = true } label: {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(cloudAccountTitle)
+                                    .font(Typo.sans(14.5, weight: .medium))
+                                    .foregroundStyle(Palette.ink)
+                                Text(cloudAccountSubtitle)
+                                    .font(Typo.sans(12))
+                                    .foregroundStyle(Palette.ink3)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            Icons.chevronRight(color: Palette.ink4)
+                        }
+                        .padding(.horizontal, 15)
+                        .padding(.vertical, 14)
+                        .frame(minHeight: Metrics.minTap)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressScaleStyle())
+                }
             }
             if let error = store.identityError { Text(error).font(Typo.sans(13)).foregroundStyle(Palette.ink3) }
         }
+    }
+
+    private var cloudAccountTitle: String {
+        guard store.backend.isCloudV3, store.cloudV3SignedIn else { return "登录或加入云端小院" }
+        if store.cloudV3?.session.needsHousehold == true || store.cloudV3Conversations.isEmpty {
+            return "已登录 · 创建或加入小院"
+        }
+        return "已连接云端小院"
+    }
+
+    private var cloudAccountSubtitle: String {
+        guard store.backend.isCloudV3, store.cloudV3SignedIn else {
+            return "双端同步小院、群聊与日记，支持 6 位邀请码组队"
+        }
+        if let mask = store.cloudV3KeyMask {
+            return "模型密钥 \(mask) · 点此管理邀请码与设置"
+        }
+        if store.cloudV3?.session.needsHousehold == true || store.cloudV3Conversations.isEmpty {
+            return "点此创建新小院或输入 6 位邀请码"
+        }
+        return "尚未配置模型密钥 · 点此配置 BYOK"
     }
 
     private var doneButton: some View {
@@ -117,7 +176,7 @@ struct MeView: View {
                 }
                 .offset(y: 12)
 
-                AnimatedCatPortrait()
+                AnimatedCatPortrait(animated: !showsAgreements && !store.showsMemoryControls && !showsCloudSheet)
                     .frame(width: 140, height: 140)
                     .frame(height: 122, alignment: .top)
                     .clipped()
@@ -171,8 +230,8 @@ struct MeView: View {
                     store.memoryShowsBoundaries = false; store.showsMemoryControls = true
                 } label: {
                     memoryRow(icon: { Icons.document(color: Palette.ink3) },
-                              title: "长期记忆", count: store.v2Chat != nil ? "查看 ›" : (store.backend.isRemote ? "\(store.memoryCount) 条 ›" : "演示模式 ›"))
-                }.buttonStyle(.plain)
+                              title: "长期记忆", count: store.v2Chat != nil ? "查看" : (store.backend.isLegacyRemote ? "\(store.memoryCount) 条" : "演示模式"))
+                }.buttonStyle(PressScaleStyle())
             }
         }
     }
@@ -196,6 +255,7 @@ struct MeView: View {
                 .tabularNumbers()
                 .foregroundStyle(Palette.ink4)
 
+            Icons.chevronRight(color: Palette.ink4)
         }
         .padding(.horizontal, 15)
         .padding(.vertical, 14)
@@ -208,8 +268,8 @@ struct MeView: View {
             SectionTitle(text: "说好的")
             ListContainer {
                 Button { showsAgreements = true } label: {
-                    memoryRow(icon: { Icons.clock(color: Palette.ink3) }, title: "约定与托付", count: "查看 ›")
-                }.buttonStyle(.plain)
+                    memoryRow(icon: { Icons.clock(color: Palette.ink3) }, title: "约定与托付", count: "查看")
+                }.buttonStyle(PressScaleStyle())
             }
         }
     }
@@ -296,7 +356,9 @@ struct MeView: View {
                 .onTapGesture {
                     withAnimation(.easeOut(duration: 0.2)) { store.rainSoundEnabled.toggle() }
                 }
+                .sensoryFeedback(.selection, trigger: store.rainSoundEnabled)
                 .accessibilityElement(children: .combine)
+                .accessibilityValue(store.rainSoundEnabled ? "已开启" : "已关闭")
                 .accessibilityAddTraits(.isButton)
 
                 ListDivider()
@@ -306,8 +368,9 @@ struct MeView: View {
                         .foregroundStyle(Palette.ink)
                         .frame(maxWidth: .infinity, alignment: .leading)
 
-                    Text("0.1")
+                    Text(appVersion)
                         .font(Typo.sans(12))
+                        .tabularNumbers()
                         .foregroundStyle(Palette.ink4)
                 }
                 .padding(.horizontal, 15)
@@ -317,20 +380,6 @@ struct MeView: View {
                 .onLongPressGesture { store.startOnboarding() }
             }
         }
-    }
-
-    private func settingRow(_ title: String) -> some View {
-        HStack(spacing: 12) {
-            Text(title)
-                .font(Typo.sans(14.5))
-                .foregroundStyle(Palette.ink)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            Icons.chevronRight(color: Palette.ink4)
-        }
-        .padding(.horizontal, 15)
-        .padding(.vertical, 14)
-        .frame(minHeight: Metrics.minTap)
     }
 }
 

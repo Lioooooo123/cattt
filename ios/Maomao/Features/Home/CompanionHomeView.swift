@@ -44,7 +44,7 @@ struct CompanionHomeView: View {
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(Typo.sans(11.5, weight: .medium))
                         Text("重新连接小院")
                     }
                 }
@@ -56,7 +56,7 @@ struct CompanionHomeView: View {
         }
             .font(Typo.sans(12.5, weight: needsRetry ? .medium : .regular))
             .tracking(track(0.06, 12.5))
-            .foregroundStyle(needsRetry ? Palette.accent : (isNight ? Color.white.opacity(0.92) : Palette.ink2))
+            .foregroundStyle(needsRetry ? (isNight ? Palette.paper : Palette.accent) : (isNight ? Palette.chatInkNight : Palette.ink2))
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 14)
@@ -122,12 +122,15 @@ struct CompanionHomeView: View {
                     }
                 } label: {
                     Icons.close(color: Palette.paperInk)
+                        .frame(width: Metrics.minTap, height: Metrics.minTap)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressScaleStyle())
                 .accessibilityLabel("关闭话题卡")
             }
-            .padding(.horizontal, 13)
-            .padding(.vertical, 12)
+            .padding(.leading, 13)
+            .padding(.trailing, 4)
+            .padding(.vertical, 6)
             .background(Palette.onSceneTopic, in: RoundedRectangle(cornerRadius: Metrics.radiusCard))
             .overlay(
                 RoundedRectangle(cornerRadius: Metrics.radiusCard)
@@ -151,19 +154,19 @@ struct CompanionHomeView: View {
             Button {
                 store.findCat()
             } label: {
-                Icons.findCat(color: Palette.accent)
-                    .frame(width: 42, height: 42)
-                    .liquidGlass(in: Circle(), interactive: true, fallback: Palette.onSceneRailOn)
-                    .contentShape(Circle())
+                IconTile(size: Metrics.iconSlotLg, fill: Palette.onSceneRailOn, circular: true, glass: true) {
+                    Icons.findCat(color: Palette.accent)
+                }
+                .contentShape(Circle())
             }
             .buttonStyle(PressScaleStyle())
             .yardControl("findCat")
             .padding(.leading, 18)
-            // 和右边「聊会儿」同一条水平线：它 42 高，胶囊热区 46，差 2。
-            .padding(.bottom, bottomClearance + 2)
+            // 和右边「聊会儿」同一条水平线：它 44 高，胶囊热区 46，差 1。
+            .padding(.bottom, bottomClearance + 1)
             .transition(.opacity)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("找团子")
+            .accessibilityLabel("找\(store.catName)")
             .accessibilityAddTraits(.isButton)
         }
     }

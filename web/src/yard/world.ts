@@ -57,9 +57,15 @@ export class World {
   private flowerSnapshot(){return this.flowerResponse.snapshot;}
   setFlowerPaw(paw:THREE.Vector3|null,state:string){this.flowerPaw=paw;this.flowerState=state;}
   setNestLoad(value: number) { this.nestLoad = value; }
+  private readonly nestMatrix = new THREE.Matrix4();
+  private readonly sunDirection = new THREE.Vector3();
+  private readonly sunOffset = new THREE.Vector3();
+  private readonly moonOffset = new THREE.Vector3(20, 26, -70);
   get nestTransform() {
     this.nestPivot?.updateWorldMatrix(true, true);
-    return this.nestPivot ? this.nestPivot.matrixWorld.clone().multiply(this.nestBaseInverse) : new THREE.Matrix4();
+    return this.nestPivot
+      ? this.nestMatrix.copy(this.nestPivot.matrixWorld).multiply(this.nestBaseInverse)
+      : this.nestMatrix.identity();
   }
   private nestPivot: THREE.Object3D | null = null;
   private crown: THREE.Object3D | null = null;
@@ -230,7 +236,7 @@ export class World {
     this.sunLight.intensity = sky.lightIntensity;
     const azimuth = THREE.MathUtils.degToRad(sky.azimuth);
     const elevation = THREE.MathUtils.degToRad(sky.elevation);
-    const direction = new THREE.Vector3(Math.sin(azimuth) * Math.cos(elevation), Math.sin(elevation), Math.cos(azimuth) * Math.cos(elevation));
+    const direction = this.sunDirection.set(Math.sin(azimuth) * Math.cos(elevation), Math.sin(elevation), Math.cos(azimuth) * Math.cos(elevation));
     this.sunLight.position.copy(direction).multiplyScalar(12);
     this.groundShadows.update(direction, sky.lightIntensity, sky.rain);
     this.fillLight.color.copy(sky.fill);
@@ -239,11 +245,12 @@ export class World {
 
     // 太阳只在清晨和黄昏贴着地平线露面；月亮在右上。都跟着镜头走，永远在远处
     const sunSide = sky.azimuth < 0 ? -1 : 1;
-    this.sunDisc.position.copy(camera.position).add(new THREE.Vector3(sunSide * 22, 5.5, -70));
-    skyUniforms.uGlowDir!.value.set(sunSide * 22, 5.5, -70).normalize();
+    this.sunOffset.set(sunSide * 22, 5.5, -70);
+    this.sunDisc.position.copy(camera.position).add(this.sunOffset);
+    skyUniforms.uGlowDir!.value.copy(this.sunOffset).normalize();
     this.sunDisc.material.opacity = sky.sun;
     this.sunDisc.material.color.copy(sky.light).multiplyScalar(2.2);
-    this.moonDisc.position.copy(camera.position).add(new THREE.Vector3(20, 26, -70));
+    this.moonDisc.position.copy(camera.position).add(this.moonOffset);
     this.moonDisc.material.opacity = sky.moon;
     this.moonDisc.material.color.set('#f4f1df').multiplyScalar(1.6);
     this.stars.position.copy(camera.position);

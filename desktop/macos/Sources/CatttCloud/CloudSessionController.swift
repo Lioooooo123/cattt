@@ -19,10 +19,16 @@ import SwiftUI
   @Published public private(set) var healthStatus = ""
   @Published public private(set) var legacyPendingOps: [PendingOp] = []
   private var legacyPath: String?
+  private var cachedDataVersion: UInt64 = .max
+  private var cachedRoomsValue: [(id: String, title: String, isGroup: Bool)] = []
+  private var cachedDiariesValue: [CloudProjectedDiary] = []
+  private var cachedMessagesKey: (convId: String, dataVersion: UInt64, streamVersion: UInt64)?
+  private var cachedMessagesValue: [CloudProjectedMessage] = []
+  private var hasAttemptedAutoBootstrap = false
   public var signedIn: Bool { session.signedIn }
   public init(
     baseURL: URL, path: String, tokens: TokenStore,
-    transport: URLSession = URLSession(configuration: .ephemeral)
+    transport: URLSession? = nil
   )
     throws
   {
@@ -31,10 +37,59 @@ import SwiftUI
     session = try CloudSession(baseURL: baseURL, path: path, tokens: tokens, session: transport)
     session.changed = { [weak self] in self?.objectWillChange.send() }
   }
+  public var rooms: [(id: String, title: String, isGroup: Bool)] {
+    refreshDataCachesIfNeeded()
+    return cachedRoomsValue
+  }
+  public var diaries: [CloudProjectedDiary] {
+    refreshDataCachesIfNeeded()
+    return cachedDiariesValue
+  }
+  public func messages(in conversationId: String) -> [CloudProjectedMessage] {
+    guard !conversationId.isEmpty else { return [] }
+    let key = (conversationId, session.dataVersion, session.streamVersion)
+    if let cachedMessagesKey, cachedMessagesKey == key {
+      return cachedMessagesValue
+    }
+    let projected = CloudProjection.messages(
+      in: conversationId,
+      snapshot: session.snapshot,
+      stream: session.stream,
+      pendingOps: session.pendingOps,
+      currentUserId: session.currentUserId
+    )
+    cachedMessagesKey = key
+    cachedMessagesValue = projected
+    return projected
+  }
+  private func refreshDataCachesIfNeeded() {
+    let version = session.dataVersion
+    guard version != cachedDataVersion else { return }
+    cachedDataVersion = version
+    cachedRoomsValue = CloudProjection.conversations(from: session.snapshot)
+    cachedDiariesValue = CloudProjection.diaries(
+      snapshot: session.snapshot,
+      pendingOps: session.pendingOps
+    )
+  }
   public func invalidate() async { await session.invalidate() }
   public func inspectLegacyPendingOps(at path: String) {
     legacyPath = path
     legacyPendingOps = (try? LocalStore.inspectUnownedLegacyPendingOps(at: path)) ?? []
+  }
+  public func inspectLegacyPendingOpsAsync(at path: String) async {
+    legacyPath = path
+    let ops = await Task.detached(priority: .utility) {
+      (try? LocalStore.inspectUnownedLegacyPendingOps(at: path)) ?? []
+    }.value
+    legacyPendingOps = ops
+  }
+  /// 已登录冷启动自动载入缓存、连接实时同步并静默读取模型密钥状态，消除重启空白页。
+  public func autoBootstrapIfNeeded() async throws {
+    guard signedIn, !hasAttemptedAutoBootstrap else { return }
+    hasAttemptedAutoBootstrap = true
+    try await openYard()
+    try? await loadBilling()
   }
   public func exportLegacyPendingOpsData() throws -> Data {
     let encoder = JSONEncoder()
@@ -157,7 +212,12 @@ import SwiftUI
     usage = try await session.api.usage()
   }
   public func exportPersonal() async throws -> Data {
-    try await JSONEncoder().encode(session.api.exportPersonal())
+    let payload = try await session.api.exportPersonal()
+    return try await Task.detached(priority: .userInitiated) {
+      let encoder = JSONEncoder()
+      encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+      return try encoder.encode(payload)
+    }.value
   }
   public func hasMoreHistory(in conversationId: String) -> Bool {
     session.hasMoreHistory(in: conversationId)

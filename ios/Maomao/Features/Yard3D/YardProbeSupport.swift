@@ -8,16 +8,26 @@ final class YardDeadline<Value> {
     private init(_ continuation: CheckedContinuation<Value, Error>) { self.continuation = continuation }
 
     static func perform(seconds: Double, operation: (@escaping (Result<Value, Error>) -> Void) -> Void) async throws -> Value {
-        try await withCheckedThrowingContinuation { continuation in
-            let gate = YardDeadline(continuation)
-            // 保持 gate 到超时或真正回调；完成后 continuation 清空，迟到回调无副作用。
-            let timeoutGate = gate
-            gate.timer = Task {
-                do { try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) }
-                catch { return }
-                timeoutGate.resolve(.failure(YardProbeError.timeout))
+        let holder = CancellationHolder<Value>()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let gate = YardDeadline(continuation)
+                holder.set(gate)
+                if Task.isCancelled {
+                    gate.resolve(.failure(CancellationError()))
+                    return
+                }
+                // 保持 gate 到超时或真正回调；完成后 continuation 清空，迟到回调无副作用。
+                let timeoutGate = gate
+                gate.timer = Task {
+                    do { try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) }
+                    catch { return }
+                    timeoutGate.resolve(.failure(YardProbeError.timeout))
+                }
+                operation { result in gate.resolve(result) }
             }
-            operation { result in gate.resolve(result) }
+        } onCancel: {
+            Task { @MainActor in holder.cancel() }
         }
     }
 
@@ -26,6 +36,18 @@ final class YardDeadline<Value> {
         self.continuation = nil
         timer?.cancel(); timer = nil
         continuation.resume(with: result)
+    }
+
+    private final class CancellationHolder<T>: @unchecked Sendable {
+        private let lock = NSLock()
+        private weak var gate: YardDeadline<T>?
+        func set(_ gate: YardDeadline<T>) {
+            lock.lock(); self.gate = gate; lock.unlock()
+        }
+        @MainActor func cancel() {
+            lock.lock(); let target = gate; lock.unlock()
+            target?.resolve(.failure(CancellationError()))
+        }
     }
 }
 

@@ -57,7 +57,9 @@ struct DiaryPaperHeader: View {
                 Button(store.diarySyncLabel) { store.syncDiary() }
                     .font(Typo.sans(12))
                     .foregroundStyle(Palette.ink3)
-                    .buttonStyle(.plain)
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                    .buttonStyle(PressScaleStyle())
                     .disabled(!store.backend.isRemote)
             }
 
@@ -70,7 +72,7 @@ struct DiaryPaperHeader: View {
     /// 参考图一「27 May」那颗：白底小胶囊，一个小图标一段字。
     private var infoPill: some View {
         HStack(spacing: 7) {
-            IconTile(size: 24, fill: Palette.inset, circular: true) {
+            IconTile(size: Metrics.iconSlotSm, fill: Palette.inset, circular: true) {
                 Icons.clock(size: IconSize.sm, color: Palette.ink2)
             }
             Text("\((sharedCount ?? store.shownEntries.count)) 条")
@@ -88,6 +90,7 @@ struct DiaryPaperHeader: View {
 struct DiaryPaperView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.screenInsets) private var insets
+    @State private var showAllEarlierDays = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -139,7 +142,8 @@ struct DiaryPaperView: View {
             .background(selected ? Palette.card : Palette.chip, in: Capsule(style: .continuous))
             .modifier(ConditionalSoftShadow(enabled: selected))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleStyle())
+        .sensoryFeedback(.selection, trigger: store.diaryFilter)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 
@@ -148,7 +152,7 @@ struct DiaryPaperView: View {
     private var entryList: some View {
         ScrollViewReader { scroller in
         ScrollView {
-            VStack(alignment: .leading, spacing: 15) {
+            LazyVStack(alignment: .leading, spacing: 15) {
                 MailboxLettersView()
                 if store.diaryLoadFailed {
                     VStack(alignment: .leading, spacing: 10) {
@@ -174,7 +178,22 @@ struct DiaryPaperView: View {
             .padding(.top, 10)
             .padding(.bottom, 12)
         }
-        .refreshable { store.syncDiary(); store.refreshInbox() }
+        .refreshable {
+            if store.backend.isCloudV3, let bridge = store.cloudV3,
+               bridge.session.signedIn, !bridge.session.needsHousehold {
+                do {
+                    try await bridge.refresh()
+                    store.diarySyncFinished = true
+                    store.diarySyncFailed = false
+                    store.applyCloudV3Snapshot(from: bridge)
+                } catch {
+                    store.diarySyncFailed = true
+                }
+            } else {
+                store.syncDiary()
+                store.refreshInbox()
+            }
+        }
         .id(store.diaryDay)
         .task(id: store.notificationLetterID) {
             await Task.yield()
@@ -189,11 +208,12 @@ struct DiaryPaperView: View {
     @ViewBuilder
     private var thisMonth: some View {
         if !store.diaryEarlierDays.isEmpty {
+          let visibleDays = showAllEarlierDays ? store.diaryEarlierDays : Array(store.diaryEarlierDays.prefix(14))
           VStack(alignment: .leading, spacing: 9) {
             SectionTitle(text: "其他日期")
 
             ListContainer {
-                ForEach(Array(store.diaryEarlierDays.enumerated()), id: \.element) { index, day in
+                ForEach(Array(visibleDays.enumerated()), id: \.element) { index, day in
                     if index > 0 { ListDivider(leading: 45) }
                     let records = store.diaryEntries(on: day)
                     Button { store.selectDiaryDay(day) } label: {
@@ -217,10 +237,18 @@ struct DiaryPaperView: View {
                     .padding(.horizontal, 15)
                     .padding(.vertical, 13)
                     .frame(minHeight: Metrics.minTap)
+                    .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressScaleStyle())
                     .accessibilityLabel("\(DiaryDay.label(day))，\(records.count)条记录")
                 }
+            }
+
+            if !showAllEarlierDays && store.diaryEarlierDays.count > 14 {
+                TextLink(text: "展开更早日期（还有 \(store.diaryEarlierDays.count - 14) 天）", size: 13, color: Palette.ink3) {
+                    withAnimation(.easeOut(duration: Metrics.fadeFast)) { showAllEarlierDays = true }
+                }
+                .padding(.top, 2)
             }
         }
         .padding(.top, 4)

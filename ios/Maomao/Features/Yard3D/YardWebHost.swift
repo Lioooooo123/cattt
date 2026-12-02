@@ -67,10 +67,14 @@ final class YardWebController: NSObject, ObservableObject, WKNavigationDelegate 
     private var lifecycleRevision = 0
     private var stopped = true
     private var restoring = false
+    private var needsReloadOnActive = false
+    private var crashTimestamps: [TimeInterval] = []
+    private var lastCoverCaptureAt: TimeInterval = 0
     private var visualGate = YardVisualGate()
     var canSendCommands: Bool { !stopped && visualGate.allowsCommands(ready: ready) }
     func needsWatchdogFailure(active: Bool) -> Bool { !stopped && visualGate.needsWatchdogFailure(active: active) }
     private let proxy = YardMessageProxy()
+    private nonisolated let contentController: WKUserContentController
     private static var coverDirectory: URL {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("YardCovers", isDirectory: true)
     }
@@ -80,23 +84,28 @@ final class YardWebController: NSObject, ObservableObject, WKNavigationDelegate 
     }
     func captureCover(exportName: String? = nil) {
         guard surfaceReady, !stopped, sharedWorld == nil else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if exportName == nil, now - lastCoverCaptureAt < 45 { return }
+        lastCoverCaptureAt = now
         let page = identity.pageID, key = coverKey
+        let coverDir = Self.coverDirectory
         let configuration = WKSnapshotConfiguration()
         configuration.snapshotWidth = 240
         webView.takeSnapshot(with: configuration) { [weak self] image, error in
             guard let self, let image, error == nil, page == identity.pageID, surfaceReady else { return }
-            let format = UIGraphicsImageRendererFormat(); format.scale = 1
-            let size = CGSize(width: 600, height: image.size.height / image.size.width * 600)
-            let scaled = UIGraphicsImageRenderer(size: size, format: format).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
-            coverImage = scaled
-            guard let data = scaled.jpegData(compressionQuality: 0.84) else { return }
-            try? FileManager.default.createDirectory(at: Self.coverDirectory, withIntermediateDirectories: true)
-            try? data.write(to: Self.coverDirectory.appendingPathComponent(key + ".jpg"), options: .atomic)
-            #if DEBUG
-            if let exportName, let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
-                try? data.write(to: dir.appendingPathComponent(exportName + ".jpg"), options: .atomic)
+            Task.detached(priority: .utility) {
+                let format = UIGraphicsImageRendererFormat(); format.scale = 1
+                let size = CGSize(width: 600, height: max(1, image.size.height / max(1, image.size.width) * 600))
+                let scaled = UIGraphicsImageRenderer(size: size, format: format).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
+                guard let data = scaled.jpegData(compressionQuality: 0.82) else { return }
+                try? FileManager.default.createDirectory(at: coverDir, withIntermediateDirectories: true)
+                try? data.write(to: coverDir.appendingPathComponent(key + ".jpg"), options: .atomic)
+                #if DEBUG
+                if let exportName, let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
+                    try? data.write(to: dir.appendingPathComponent(exportName + ".jpg"), options: .atomic)
+                }
+                #endif
             }
-            #endif
         }
     }
 
@@ -104,6 +113,7 @@ final class YardWebController: NSObject, ObservableObject, WKNavigationDelegate 
         let configuration = WKWebViewConfiguration()
         configuration.setURLSchemeHandler(YardSchemeHandler(), forURLScheme: Self.scheme)
         configuration.allowsInlineMediaPlayback = true
+        contentController = configuration.userContentController
         webView = YardMountedWebView(frame: .zero, configuration: configuration)
         super.init()
         (webView as? YardMountedWebView)?.onPresentation = { [weak self] in self?.onPresentation?($0) }
@@ -119,6 +129,13 @@ final class YardWebController: NSObject, ObservableObject, WKNavigationDelegate 
         #if DEBUG
         webView.isInspectable = true
         #endif
+    }
+
+    deinit {
+        let controller = contentController
+        DispatchQueue.main.async {
+            controller.removeScriptMessageHandler(forName: "maomao")
+        }
     }
 
     func load(runID: String, query: [String: String], active: Bool) {
@@ -180,6 +197,13 @@ final class YardWebController: NSObject, ObservableObject, WKNavigationDelegate 
         lifecycleRevision += 1
         let revision = lifecycleRevision
         let page = identity.pageID
+        if value, needsReloadOnActive, !stopped {
+            needsReloadOnActive = false
+            restoring = snapshot != nil
+            loadCoverFromDiskIfNeeded()
+            loadPage()
+            return
+        }
         guard !stopped, visualGate.allowsLifecycle(ready: ready, active: value) else { return }
         visualGate.sentActive(value)
         do { try await send(["type": "active", "on": value]) }
@@ -194,6 +218,12 @@ final class YardWebController: NSObject, ObservableObject, WKNavigationDelegate 
         }
     }
 
+    private func loadCoverFromDiskIfNeeded() {
+        guard sharedWorld == nil else { coverImage = nil; return }
+        coverImage = UIImage(contentsOfFile: Self.coverDirectory.appendingPathComponent(coverKey + ".jpg").path)
+            ?? UIImage(named: "yard-start-" + coverKey)
+    }
+
     func markUnavailable(_ reason: String, detail: String = "") {
         visualGate.fail(reason, recoverable: true)
         failure = visualGate.failure
@@ -203,11 +233,16 @@ final class YardWebController: NSObject, ObservableObject, WKNavigationDelegate 
 
     func retry() {
         guard !stopped else { return }
-        restoring = snapshot != nil; loadPage()
+        crashTimestamps.removeAll()
+        needsReloadOnActive = false
+        restoring = snapshot != nil
+        loadCoverFromDiskIfNeeded()
+        loadPage()
     }
 
     func stop() {
         stopped = true; ready = false; surfaceReady = false; failure = nil; coverImage = nil
+        needsReloadOnActive = false; crashTimestamps.removeAll()
         // 不等待失去响应的 JS。页面卸载会释放 GL；正常结束另行发送 dispose。
         identity.pageID = UUID().uuidString
         webView.stopLoading()
@@ -226,11 +261,19 @@ final class YardWebController: NSObject, ObservableObject, WKNavigationDelegate 
             failure = visualGate.failure
         }
         if type == "contextLost" {
+            loadCoverFromDiskIfNeeded()
             visualGate.cover(pageID: identity.pageID)
             surfaceReady = false
         } else if type == "visualReady", visualGate.reveal(pageID: identity.pageID) {
             surfaceReady = true
             failure = visualGate.failure
+            // 过渡动画完成后释放内存中 3MB 封面位图，避免驻留视图树。
+            let revealedPage = identity.pageID
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard let self, self.surfaceReady, self.identity.pageID == revealedPage else { return }
+                self.coverImage = nil
+            }
             if !active { Task { await setActive(active) } }
         }
         messages.send(object)
@@ -281,8 +324,24 @@ final class YardWebController: NSObject, ObservableObject, WKNavigationDelegate 
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard !stopped else { return }
+        ready = false
+        surfaceReady = false
+        loadCoverFromDiskIfNeeded()
+        visualGate.cover(pageID: identity.pageID)
         emit("processTerminated", ["snapshotAvailable": snapshot != nil, "snapshot": snapshot as Any? ?? NSNull()])
         restoring = true
+        // 非活跃状态（退后台/被聊天或设置页遮挡）不立刻重建 WebContent，避免系统内存紧张时陷入 Jetsam 重载死循环。
+        guard active else {
+            needsReloadOnActive = true
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        crashTimestamps = crashTimestamps.filter { now - $0 < 30 }
+        crashTimestamps.append(now)
+        if crashTimestamps.count > 3 {
+            markUnavailable("小院渲染进程反复中断，请稍后点此重试", detail: "process_terminated_loop")
+            return
+        }
         loadPage()
     }
 
@@ -307,14 +366,15 @@ final class YardSchemeHandler: NSObject, WKURLSchemeHandler {
         guard let url = task.request.url else { return }
         let relative = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard let root = Self.root, !relative.isEmpty, !relative.contains(".."),
-              let data = try? Data(contentsOf: root.appendingPathComponent(relative)) else {
+              let data = try? Data(contentsOf: root.appendingPathComponent(relative), options: .mappedIfSafe) else {
             task.didReceive(HTTPURLResponse(url: url, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)!)
             task.didFinish()
             return
         }
         let type = Self.types[url.pathExtension.lowercased()] ?? "application/octet-stream"
+        let cache = relative == "app.html" ? "no-cache" : "public, max-age=3600"
         let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
-                                       headerFields: ["Content-Type": type, "Content-Length": String(data.count), "Cache-Control": "no-cache"])!
+                                       headerFields: ["Content-Type": type, "Content-Length": String(data.count), "Cache-Control": cache])!
         task.didReceive(response)
         task.didReceive(data)
         task.didFinish()
@@ -337,24 +397,28 @@ struct YardWebSurface: View {
 
     var body: some View {
         ZStack {
-            sky
+            LinearGradient(colors: [Color(uiColor: controller.backdrop.top), Color(uiColor: controller.backdrop.horizon)],
+                           startPoint: .top, endPoint: .bottom)
             YardWebView(controller: controller)
-            sky
-                .opacity(controller.surfaceReady ? 0 : 1)
-                .allowsHitTesting(false)
+            if !controller.surfaceReady || controller.coverImage != nil {
+                coverOverlay
+                    .opacity(controller.surfaceReady ? 0 : 1)
+                    .allowsHitTesting(false)
+            }
         }
         // 内容进程消失后必须立即盖住；淡入会先露出 WebKit 的纯色底。
         // 只有新画面准备好后的揭开保留过渡。
         .animation(controller.surfaceReady ? .easeOut(duration: 0.16) : nil, value: controller.surfaceReady)
     }
 
-    @ViewBuilder private var sky: some View {
+    @ViewBuilder private var coverOverlay: some View {
         if let image = controller.coverImage {
             GeometryReader { proxy in
                 Image(uiImage: image).resizable().scaledToFill().frame(width: proxy.size.width, height: proxy.size.height).clipped()
             }
-        } else { LinearGradient(colors: [Color(uiColor: controller.backdrop.top), Color(uiColor: controller.backdrop.horizon)],
-                       startPoint: .top, endPoint: .bottom)
+        } else {
+            LinearGradient(colors: [Color(uiColor: controller.backdrop.top), Color(uiColor: controller.backdrop.horizon)],
+                           startPoint: .top, endPoint: .bottom)
         }
     }
 }

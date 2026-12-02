@@ -3,20 +3,33 @@ import CatttCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// macOS 轻客户端主窗口：
+/// - 未登录：暖米白毛毡欢迎与登录引导（服务地址折叠在「连接设置」）
+/// - 已登录未建院：双卡片「创建我的小院」/「输入 6 位邀请码加入」引导
+/// - 已进入小院：NavigationSplitView 工作台（左侧导航 + 房间切换，右侧独立气泡聊天 / 日记本 / 提醒托付 / 设置）
 @MainActor public struct CloudWindow: View {
   private enum LoginMethod: String, CaseIterable {
-    case devEmail = "开发邮箱 (本地)"
     case emailToken = "邮箱凭证"
     case appleToken = "Apple 凭证"
+    case devEmail = "开发邮箱"
+  }
+
+  private enum NavSection: Hashable {
+    case room(String)
+    case diary
+    case tickets
+    case settings
   }
 
   @ObservedObject private var controller: CloudSessionController
   private let deviceId: String
   private let onSwitchServerURL: ((URL) -> Void)?
 
+  @State private var selection: NavSection? = nil
   @State private var serverURLInput: String
+  @State private var showServerConfig = false
   @State private var loginMethod: LoginMethod = .devEmail
-  @State private var nickname = "成员"
+  @State private var nickname = ""
   @State private var emailToken = ""
   @State private var devEmail = ""
   @State private var appleIdentityToken = ""
@@ -37,16 +50,27 @@ import UniformTypeIdentifiers
 
   @State private var reminderDraft = ""
   @State private var reminderMinutes = 15
-  @State private var supplementDraft = ""
+  @State private var supplementDrafts: [String: String] = [:]
   @State private var seatDestination = YardDestination.pond
   @State private var selectedWeather = Weather.sunny
 
-  @State private var notice = ""
+  @State private var toast: MacToastState?
+  @State private var toastTask: Task<Void, Never>?
+  @State private var loadingActions: Set<String> = []
   @State private var exportedFileName: String?
   @State private var confirmDiscardLogout = false
   @State private var confirmLeave = false
   @State private var confirmClearLegacy = false
-  @State private var busy = false
+  @State private var copiedInvite = false
+  @State private var streamScrollTask: Task<Void, Never>?
+
+  private static let dayFormatter: DateFormatter = {
+    let formatter = DateFormatter()
+    formatter.calendar = Calendar(identifier: .gregorian)
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.dateFormat = "yyyy-MM-dd"
+    return formatter
+  }()
 
   public init(
     controller: CloudSessionController, deviceId: String,
@@ -58,505 +82,1496 @@ import UniformTypeIdentifiers
     _serverURLInput = State(initialValue: controller.baseURL.absoluteString)
   }
 
+  private var rooms: [(id: String, title: String, isGroup: Bool)] {
+    controller.rooms
+  }
+
+  private var diaries: [CloudProjectedDiary] {
+    controller.diaries
+  }
+
+  private var needsHouseholdOnboarding: Bool {
+    controller.signedIn && (controller.needsHousehold || rooms.isEmpty)
+  }
+
   public var body: some View {
-    Form {
-      Section("云端服务") {
-        HStack {
-          TextField("服务地址", text: $serverURLInput)
-            .textFieldStyle(.roundedBorder)
-          if onSwitchServerURL != nil {
-            Button("切换地址") { switchServer() }
-          }
-          Button("测连通") {
-            perform {
-              let status = try await controller.probeHealth()
-              notice = status.ok ? "云端在线（\(status.service)）" : "云端响应异常"
-            }
-          }
-        }
-        if !controller.healthStatus.isEmpty {
-          Text(controller.healthStatus).foregroundStyle(.secondary)
-        }
+    ZStack(alignment: .top) {
+      MacPalette.bg.ignoresSafeArea()
+
+      if !controller.signedIn {
+        loginOnboardingView
+      } else if needsHouseholdOnboarding {
+        householdOnboardingView
+      } else {
+        workspaceView
       }
 
-      if !controller.legacyPendingOps.isEmpty {
-        Section("旧版未归属草稿恢复") {
-          Text("检测到旧版缓存中有 \(controller.legacyPendingOps.count) 条未归属账号的未同步草稿，已隔离以免跨账号泄露。")
-            .foregroundStyle(.secondary)
-          HStack {
-            Button("导出旧草稿到文件") {
-              perform {
-                let data = try controller.exportLegacyPendingOpsData()
-                if let savedURL = try saveExportToDisk(
-                  data, defaultName: "cattt-legacy-drafts-\(Self.todayKey()).json")
-                {
-                  notice = "已导出旧草稿到 \(savedURL.lastPathComponent)。"
-                } else {
-                  notice = "已取消导出旧草稿。"
-                }
-              }
-            }
-            if !confirmClearLegacy {
-              Button("清除旧草稿…", role: .destructive) {
-                confirmClearLegacy = true
-              }
-            }
-          }
-          if confirmClearLegacy {
-            HStack {
-              Text("永久删除当前检测到的 \(controller.legacyPendingOps.count) 条旧草稿（建议先导出）？")
-                .foregroundStyle(.secondary)
-              Button("确认永久删除", role: .destructive) {
-                perform {
-                  confirmClearLegacy = false
-                  try controller.clearLegacyPendingOps()
-                  notice = "已清除旧版未归属草稿。"
-                }
-              }
-              Button("取消") { confirmClearLegacy = false }
-            }
-          }
-        }
+      if let toast {
+        MacToastBanner(toast: toast) { dismissToast() }
+          .padding(.top, 14)
+          .transition(.move(edge: .top).combined(with: .opacity))
+          .zIndex(10)
       }
-
+    }
+    .animation(.easeOut(duration: 0.2), value: toast?.id)
+    .task(id: controller.endpointKey) {
       if controller.signedIn {
-        Section("我的小院") {
-          if let yard = controller.yard {
-            VStack(alignment: .leading, spacing: 4) {
-              Text("团子在「\(destinationLabel(yard.location))」· \(yard.activity) · 心情 \(yard.mood)")
-              Text(
-                "天气 \(weatherLabel(yard.weather)) · 水碗 \(Int(yard.waterLevel * 100))% · 在线 \(controller.onlineMembers.count) 人"
-              )
-              .foregroundStyle(.secondary)
-            }
+        await bootstrapSignedInSession()
+      }
+    }
+    .onChange(of: controller.yard?.weather) { _, weather in
+      if let weather { selectedWeather = weather }
+    }
+    .onChange(of: controller.primaryConversationId) { _, _ in
+      syncDefaultConversation()
+    }
+    .onDisappear {
+      toastTask?.cancel()
+      streamScrollTask?.cancel()
+    }
+    .confirmationDialog(
+      "存在尚未同步的消息或日记，确认放弃并退出？",
+      isPresented: $confirmDiscardLogout,
+      titleVisibility: .visible
+    ) {
+      Button("放弃未同步内容并退出", role: .destructive) {
+        runAction("logout") {
+          try await controller.disconnect(leaving: false, discardUnsynced: true)
+          showToast("已退出登录。", kind: .info)
+        }
+      }
+      Button("取消", role: .cancel) {}
+    } message: {
+      Text("当前还有内容等待上传，直接退出将丢弃这些本地草稿。")
+    }
+    .confirmationDialog(
+      "确认退出当前小院？",
+      isPresented: $confirmLeave,
+      titleVisibility: .visible
+    ) {
+      Button("先导出个人数据") {
+        exportPersonalData()
+      }
+      Button("确认退出小院", role: .destructive) {
+        runAction("leave") {
+          try await controller.disconnect(leaving: true)
+          showToast("已退出小院并清理本机缓存。", kind: .info)
+        }
+      }
+      Button("取消", role: .cancel) {}
+    } message: {
+      Text("退出后，你在这个小院中的私有单聊、日记和私有记忆会被立即永久删除，且无法恢复。")
+    }
+    .confirmationDialog(
+      "确认永久删除 \(controller.legacyPendingOps.count) 条旧版未归属草稿？",
+      isPresented: $confirmClearLegacy,
+      titleVisibility: .visible
+    ) {
+      Button("先导出旧草稿") {
+        exportLegacyDrafts()
+      }
+      Button("确认永久删除", role: .destructive) {
+        runAction("clear-legacy") {
+          try controller.clearLegacyPendingOps()
+          showToast("已清除旧版未归属草稿。", kind: .success)
+        }
+      }
+      Button("取消", role: .cancel) {}
+    }
+  }
+
+  // MARK: - Onboarding Step 1：欢迎与登录
+
+  private var loginOnboardingView: some View {
+    ScrollView {
+      VStack(spacing: 24) {
+        VStack(spacing: 10) {
+          Text("养一只属于你们的猫")
+            .font(MacTypo.serif(30, bold: true))
+            .foregroundStyle(MacPalette.ink)
+          Text("它有自己的作息、脾气和记忆。这里没有打卡、等级或任务，几天不来它也不会怪你。")
+            .font(MacTypo.sans(14))
+            .foregroundStyle(MacPalette.ink3)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: 420)
+        }
+        .padding(.top, 36)
+
+        if !controller.legacyPendingOps.isEmpty {
+          legacyRecoveryBanner
+            .frame(maxWidth: 460)
+        }
+
+        MacCard(padding: 22) {
+          VStack(alignment: .leading, spacing: 16) {
             HStack {
-              Button("倒水") { perform { try await controller.act(.pourWater) } }
-              Button("摸摸") { perform { try await controller.act(.pet) } }
-              Picker("陪坐", selection: $seatDestination) {
-                ForEach(YardDestination.allCases, id: \.self) { dest in
-                  Text(destinationLabel(dest)).tag(dest)
+              Text("登录云端小院")
+                .font(MacTypo.serif(18, bold: true))
+                .foregroundStyle(MacPalette.ink)
+              Spacer()
+              Picker("登录方式", selection: $loginMethod) {
+                ForEach(LoginMethod.allCases, id: \.self) { m in
+                  Text(m.rawValue).tag(m)
                 }
               }
               .labelsHidden()
-              .frame(maxWidth: 110)
-              Button("邀坐") { perform { try await controller.act(.inviteSeat(seatDestination)) } }
-            }
-            HStack {
-              Picker("天气", selection: $selectedWeather) {
-                Text("晴").tag(Weather.sunny)
-                Text("阴").tag(Weather.cloudy)
-                Text("雨").tag(Weather.rain)
-              }
               .pickerStyle(.segmented)
-              Button("更新天气") { perform { try await controller.act(.setWeather(selectedWeather)) } }
+              .frame(maxWidth: 250)
             }
-          }
-          HStack {
-            Button("刷新小院") {
-              perform {
-                try await controller.openYard()
-                syncDefaultConversation()
-              }
-            }
-            Button("创建小院") {
-              perform {
-                try await controller.create()
-                syncDefaultConversation()
-              }
-            }
-            Button("邀请成员") { perform { try await controller.invite() } }
-          }
-          HStack {
-            TextField("六位邀请码", text: $code)
-            Button("加入小院") {
-              perform {
-                try await controller.join(code)
-                code = ""
-                syncDefaultConversation()
-              }
-            }.disabled(code.trimmingCharacters(in: .whitespacesAndNewlines).count != 6)
-          }
-          if !controller.inviteCode.isEmpty {
-            Text("邀请码：\(controller.inviteCode)").textSelection(.enabled)
-          }
-          HStack {
-            Button("查看近三十天用量") { perform { try await controller.loadBilling() } }
-            Button("导出个人数据到文件") {
-              perform {
-                let data = try await controller.exportPersonal()
-                if let savedURL = try saveExportToDisk(data) {
-                  exportedFileName = savedURL.lastPathComponent
-                  notice = "已导出个人数据到 \(savedURL.lastPathComponent)（\(data.count) 字节）。"
-                } else {
-                  notice = "已取消导出。"
-                }
-              }
-            }
-          }
-          if let usage = controller.usage {
-            Text("今日后台剩余 \(usage.remainingBackgroundTokens) Token · 记录 \(usage.rows.count) 条")
-              .foregroundStyle(.secondary)
-          }
-          if let file = exportedFileName {
-            Text("最近已保存导出文件：\(file)").foregroundStyle(.secondary)
-          }
-        }
 
-        let rooms = CloudProjection.conversations(from: controller.snapshot)
-        if !rooms.isEmpty {
-          Section("聊天") {
-            Picker("会话", selection: $conversation) {
-              ForEach(rooms, id: \.id) { room in
-                Text(room.title).tag(room.id)
-              }
+            VStack(alignment: .leading, spacing: 6) {
+              Text("怎么称呼你")
+                .font(MacTypo.sans(12, weight: .medium))
+                .foregroundStyle(MacPalette.ink3)
+              TextField("例如：小鱼（会显示给伴侣和团子）", text: $nickname)
+                .textFieldStyle(.roundedBorder)
             }
-            if !activeConversation.isEmpty {
-              HStack {
-                if controller.hasMoreHistory(in: activeConversation) {
-                  Button("加载更早消息") {
-                    perform {
-                      let count = try await controller.loadOlderMessages(in: activeConversation)
-                      if count == 0 { notice = "已经是最早的聊天记录了。" }
-                    }
-                  }
-                }
-                if let streamingId = activeStreamingTurnId {
-                  Button("停止生成") {
-                    perform { try await controller.cancelTurn(streamingId) }
-                  }
-                }
+
+            switch loginMethod {
+            case .devEmail:
+              VStack(alignment: .leading, spacing: 6) {
+                Text("开发邮箱")
+                  .font(MacTypo.sans(12, weight: .medium))
+                  .foregroundStyle(MacPalette.ink3)
+                TextField("例如：a@local.test（本地 cf dev 开启 TEST_EMAIL_LOGIN=1）", text: $devEmail)
+                  .textFieldStyle(.roundedBorder)
+                  .onSubmit { submitLogin() }
               }
-            }
-            ForEach(messages) { message in
-              VStack(alignment: .leading, spacing: 2) {
+            case .emailToken:
+              VStack(alignment: .leading, spacing: 6) {
+                Text("邮箱登录凭证")
+                  .font(MacTypo.sans(12, weight: .medium))
+                  .foregroundStyle(MacPalette.ink3)
+                TextField("粘贴已验证的邮箱登录凭证", text: $emailToken)
+                  .textFieldStyle(.roundedBorder)
+                  .onSubmit { submitLogin() }
+              }
+            case .appleToken:
+              VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                  Text(message.senderName).font(.caption).foregroundStyle(.secondary)
-                  if let label = statusLabel(for: message) {
-                    Text(label).font(.caption2).foregroundStyle(.orange)
-                  }
-                  Spacer()
-                  if message.isPending, let opId = message.clientOpId, case .failed = message.status
-                  {
-                    Button("重试") { perform { try await controller.retryPendingOp(opId) } }
-                      .buttonStyle(.borderless)
-                    Button("丢弃", role: .destructive) {
-                      perform { try await controller.discardPendingOp(opId) }
+                  MacSecondaryButton(
+                    title: "获取防重放 Nonce",
+                    loading: isLoading("nonce")
+                  ) {
+                    runAction("nonce") {
+                      let issued = try await controller.appleNonce()
+                      appleNonce = issued.nonce
+                      issuedNonceHash = issued.nonceHash
+                      showToast("已获取一次性 Nonce，请将其哈希填入 Apple 授权请求。", kind: .info)
                     }
-                    .buttonStyle(.borderless)
+                  }
+                  if !issuedNonceHash.isEmpty {
+                    Text("哈希：\(issuedNonceHash.prefix(12))…")
+                      .font(MacTypo.mono(11))
+                      .foregroundStyle(MacPalette.ink3)
+                      .textSelection(.enabled)
                   }
                 }
-                Text(message.content.isEmpty ? "……" : message.content)
-                  .textSelection(.enabled)
+                TextField("Apple Identity Token", text: $appleIdentityToken)
+                  .textFieldStyle(.roundedBorder)
+                TextField("Nonce（可选）", text: $appleNonce)
+                  .textFieldStyle(.roundedBorder)
+                  .onSubmit { submitLogin() }
               }
             }
-            HStack {
-              TextField("想和团子说什么", text: $draft)
-                .onSubmit { sendDraftIfPossible() }
-              Button("发送") { sendDraftIfPossible() }
-                .disabled(
-                  activeConversation.isEmpty
-                    || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-          }
 
-          Section("日记") {
-            TextField("记下今天的一件事", text: $diaryDraft)
-            Toggle("允许团子阅读这条日记", isOn: $diaryCatAllowed)
-            Button("保存日记") { saveDiaryDraftIfPossible() }
-              .disabled(diaryDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            ForEach(diaries) { item in
-              VStack(alignment: .leading, spacing: 2) {
-                HStack {
-                  Text(
-                    "\(item.dateKey.isEmpty ? "未标日期" : item.dateKey) · \(item.isCatDiary ? "团子的日记" : (item.catAllowed ? "团子可读" : "仅自己可见"))"
-                  )
-                  .font(.caption)
-                  .foregroundStyle(.secondary)
-                  if item.isPending {
-                    let pendingBadge =
-                      item.failedReason?.localizedMessage
-                      ?? (!item.catAllowed && item.confirmedCatAllowed == true ? "撤回待同步" : "待同步")
-                    Text(pendingBadge)
-                      .font(.caption2)
-                      .foregroundStyle(.orange)
-                  }
-                  Spacer()
-                  if !item.isCatDiary {
-                    Button(item.catAllowed ? "撤回团子阅读" : "开放给团子") {
-                      perform {
-                        try await controller.updateDiaryVisibility(
-                          cloudId: item.cloudId,
-                          pendingOpId: item.isPending ? item.clientOpId : nil,
-                          date: item.dateKey.isEmpty ? Self.todayKey() : item.dateKey,
-                          content: item.content,
-                          catAllowed: !item.catAllowed)
-                      }
-                    }
-                    .buttonStyle(.borderless)
-                  }
-                  if item.isPending, let opId = item.clientOpId, item.failedReason != nil {
-                    Button("重试") { perform { try await controller.retryPendingOp(opId) } }
-                      .buttonStyle(.borderless)
-                    Button("丢弃", role: .destructive) {
-                      perform { try await controller.discardPendingOp(opId) }
-                    }
-                    .buttonStyle(.borderless)
-                  }
-                }
-                Text(item.content).textSelection(.enabled)
-              }
-            }
-          }
-
-          Section("提醒与托付") {
             HStack {
-              TextField("让团子稍后提醒你…", text: $reminderDraft)
-              Stepper("\(reminderMinutes) 分钟后", value: $reminderMinutes, in: 1...1440, step: 5)
-              Button("新建提醒") {
-                perform {
-                  let text = reminderDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                  guard !text.isEmpty, !activeConversation.isEmpty else { return }
-                  let dueAt = Int(Date().timeIntervalSince1970 * 1000) + reminderMinutes * 60_000
-                  _ = try await controller.createReminder(
-                    in: activeConversation, content: text, dueAt: dueAt)
-                  reminderDraft = ""
-                  notice = "已记下提醒。"
-                }
-              }.disabled(
-                activeConversation.isEmpty
-                  || reminderDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-            Button("刷新事项") { perform { try await controller.refreshTickets() } }
-            ForEach(controller.tickets, id: \.id) { ticket in
-              VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                  Text("\(ticket.kind) · \(ticket.status)").font(.caption).foregroundStyle(.secondary)
-                  Spacer()
-                  if ["running", "waiting_input"].contains(ticket.status) {
-                    Button("取消") { perform { try await controller.cancelTicket(ticket.id) } }
-                  }
-                }
-                if let body = ticket.content ?? ticket.question, !body.isEmpty {
-                  Text(body).textSelection(.enabled)
-                }
-                if ticket.status == "waiting_input" {
-                  HStack {
-                    TextField("补充说明", text: $supplementDraft)
-                    Button("提交补充") {
-                      perform {
-                        let text = supplementDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !text.isEmpty else { return }
-                        try await controller.supplementTicket(ticket.id, content: text)
-                        supplementDraft = ""
-                      }
-                    }.disabled(supplementDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                  }
-                }
+              Spacer()
+              MacPrimaryButton(
+                title: "登录并进入小院",
+                loading: isLoading("login"),
+                disabled: !canSubmitLogin
+              ) {
+                submitLogin()
               }
             }
+            .padding(.top, 4)
           }
         }
+        .frame(maxWidth: 460)
 
-        Section("模型设置") {
-          Picker("服务商", selection: $provider) {
-            ForEach(ByokProviderPreset.allCases, id: \.self) { value in
-              Text(value.rawValue).tag(value)
-            }
-          }
-          if provider == .custom {
-            TextField("接口地址", text: $baseUrl)
-            TextField("对话模型", text: $smart)
-            TextField("快速模型", text: $fast)
-          }
-          SecureField("模型密钥", text: $key)
-          Button("验证并保存") {
-            perform {
-              try await controller.configure(
-                provider, key: key, verify: true,
-                baseUrl: provider == .custom ? baseUrl : nil,
-                smart: provider == .custom ? smart : nil, fast: provider == .custom ? fast : nil)
-              key = ""
-              notice = "模型密钥验证并保存成功。"
-            }
-          }.disabled(key.isEmpty)
-          if let mask = controller.keyMask { Text("当前密钥：\(mask)").foregroundStyle(.secondary) }
-        }
-
-        Section("账号") {
-          HStack {
-            Button("退出登录") {
-              perform {
-                defer {
-                  if !controller.signedIn {
-                    clearSessionDrafts()
-                    confirmDiscardLogout = false
-                  }
-                }
-                do {
-                  try await controller.disconnect()
-                } catch CloudError.unsyncedChanges {
-                  confirmDiscardLogout = true
-                  notice = CloudError.unsyncedChanges.localizedMessage
-                }
-              }
-            }
-            Button("退出当前小院", role: .destructive) { confirmLeave = true }
-          }
-          if confirmDiscardLogout {
-            Button("确认放弃未同步内容并退出", role: .destructive) {
-              perform {
-                defer {
-                  if !controller.signedIn {
-                    clearSessionDrafts()
-                    confirmDiscardLogout = false
-                  }
-                }
-                try await controller.disconnect(discardUnsynced: true)
-              }
-            }
-          }
-          if confirmLeave {
-            HStack {
-              Text("退出小院会销毁你的私有会话与本地缓存，建议先导出个人数据到文件。确认吗？")
-                .foregroundStyle(.secondary)
-              Button("确认退出小院", role: .destructive) {
-                perform {
-                  confirmLeave = false
-                  try await controller.disconnect(leaving: true, discardUnsynced: true)
-                  clearSessionDrafts()
-                  notice = "已退出小院。"
-                }
-              }
-              Button("取消") { confirmLeave = false }
-            }
-          }
-        }
-      } else {
-        Section("登录小院") {
-          Picker("登录方式", selection: $loginMethod) {
-            ForEach(LoginMethod.allCases, id: \.self) { m in
-              Text(m.rawValue).tag(m)
-            }
-          }
-          TextField("昵称", text: $nickname)
-          switch loginMethod {
-          case .devEmail:
-            TextField("开发测试邮箱（需服务端开启 TEST_EMAIL_LOGIN=1）", text: $devEmail)
-          case .emailToken:
-            SecureField("邮箱验证凭证", text: $emailToken)
-          case .appleToken:
-            HStack {
-              Button("获取 Apple Nonce") {
-                perform {
-                  let challenge = try await controller.appleNonce()
-                  appleNonce = challenge.nonce
-                  issuedNonceHash = challenge.nonceHash
-                  notice = "已获取一次性 Nonce，请用下方 Nonce Hash 向 Apple 请求授权。"
-                }
-              }
-              if !issuedNonceHash.isEmpty {
-                Text("Nonce Hash：\(issuedNonceHash)").font(.caption).textSelection(.enabled)
-              }
-            }
-            SecureField("Apple Identity Token", text: $appleIdentityToken)
-            SecureField("Nonce（内置 JWKS 校验必填）", text: $appleNonce)
-          }
-          Button("登录") {
-            perform {
-              let cred: LoginCredential
-              switch loginMethod {
-              case .emailToken: cred = .emailToken(emailToken)
-              case .devEmail: cred = .email(devEmail.trimmingCharacters(in: .whitespacesAndNewlines))
-              case .appleToken:
-                let n = appleNonce.trimmingCharacters(in: .whitespacesAndNewlines)
-                cred = .identityToken(appleIdentityToken, nonce: n)
-              }
-              let name = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
-              try await controller.login(
-                cred, deviceId: deviceId, nickname: name.isEmpty ? "成员" : name)
-              emailToken = ""
-              appleIdentityToken = ""
-              appleNonce = ""
-              issuedNonceHash = ""
-              clearSessionDrafts()
-              do {
-                try await controller.openYard()
-                syncDefaultConversation()
-              } catch CloudError.forbidden {
-                notice = "登录成功，请创建新小院或输入 6 位邀请码加入。"
-              }
-            }
-          }.disabled(!canSubmitLogin)
-        }
+        serverDisclosureCard
+          .frame(maxWidth: 460)
       }
-      if !notice.isEmpty {
-        Text(notice).foregroundStyle(.secondary)
-      }
+      .padding(.horizontal, 28)
+      .padding(.bottom, 40)
+      .frame(maxWidth: .infinity)
     }
-    .formStyle(.grouped)
-    .disabled(busy)
-    .onAppear { syncDefaultConversation() }
-    .onChange(of: controller.primaryConversationId) { _, _ in syncDefaultConversation() }
   }
 
   private var canSubmitLogin: Bool {
     switch loginMethod {
-    case .emailToken: return !emailToken.isEmpty
-    case .devEmail: return devEmail.contains("@")
-    case .appleToken:
-      return !appleIdentityToken.isEmpty
-        && !appleNonce.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    case .devEmail: return !devEmail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    case .emailToken: return !emailToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    case .appleToken: return !appleIdentityToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
   }
 
-  private var activeConversation: String {
-    if !conversation.isEmpty, controller.snapshot?.rows["conversation"]?[conversation] != nil {
-      return conversation
+  private func submitLogin() {
+    guard canSubmitLogin else { return }
+    let trimmedName = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+    let resolvedName = trimmedName.isEmpty ? "成员" : trimmedName
+    runAction("login") {
+      switch loginMethod {
+      case .devEmail:
+        try await controller.login(
+          .email(devEmail.trimmingCharacters(in: .whitespacesAndNewlines)),
+          deviceId: deviceId, nickname: resolvedName)
+      case .emailToken:
+        try await controller.login(
+          .emailToken(emailToken.trimmingCharacters(in: .whitespacesAndNewlines)),
+          deviceId: deviceId, nickname: resolvedName)
+      case .appleToken:
+        let nonce = appleNonce.trimmingCharacters(in: .whitespacesAndNewlines)
+        try await controller.login(
+          .identityToken(
+            appleIdentityToken.trimmingCharacters(in: .whitespacesAndNewlines),
+            nonce: nonce.isEmpty ? nil : nonce),
+          deviceId: deviceId, nickname: resolvedName)
+      }
+      do {
+        try await controller.openYard()
+        syncDefaultConversation()
+        try? await controller.loadBilling()
+        showToast("欢迎回来，已连接到小院。", kind: .success)
+      } catch CloudError.forbidden {
+        showToast("登录成功，接下来请创建或加入小院。", kind: .info)
+      }
     }
+  }
+
+  // MARK: - Onboarding Step 2：创建小院 / 输入 6 位邀请码加入
+
+  private var householdOnboardingView: some View {
+    ScrollView {
+      VStack(spacing: 26) {
+        VStack(spacing: 8) {
+          Text("欢迎来到猫猫小院")
+            .font(MacTypo.serif(28, bold: true))
+            .foregroundStyle(MacPalette.ink)
+          Text("你可以先独自开一间小院，随时再邀请伴侣；或者直接输入对方的 6 位邀请码加入。")
+            .font(MacTypo.sans(14))
+            .foregroundStyle(MacPalette.ink3)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: 460)
+        }
+        .padding(.top, 44)
+
+        HStack(alignment: .top, spacing: 18) {
+          MacCard(padding: 22) {
+            VStack(alignment: .leading, spacing: 14) {
+              Text("创建我的小院")
+                .font(MacTypo.serif(19, bold: true))
+                .foregroundStyle(MacPalette.ink)
+              Text("单人即可启程。建院后会为你准备好「我和团子」单聊和「我们仨」群聊，之后在设置里一键生成 6 位邀请码。")
+                .font(MacTypo.sans(13))
+                .foregroundStyle(MacPalette.ink3)
+                .fixedSize(horizontal: false, vertical: true)
+              Spacer(minLength: 8)
+              MacPrimaryButton(
+                title: "创建新小院",
+                loading: isLoading("create-household")
+              ) {
+                runAction("create-household") {
+                  try await controller.create()
+                  syncDefaultConversation()
+                  try? await controller.loadBilling()
+                  showToast("小院建好啦！团子已经在院子里等你了。", kind: .success)
+                }
+              }
+            }
+            .frame(minHeight: 165)
+          }
+
+          MacCard(padding: 22) {
+            VStack(alignment: .leading, spacing: 14) {
+              Text("加入伴侣的小院")
+                .font(MacTypo.serif(19, bold: true))
+                .foregroundStyle(MacPalette.ink)
+              Text("输入伴侣生成的 6 位字母或数字邀请码，即可住进同一个小院。")
+                .font(MacTypo.sans(13))
+                .foregroundStyle(MacPalette.ink3)
+                .fixedSize(horizontal: false, vertical: true)
+
+              TextField("6 位邀请码（如 A1B2C3）", text: $code)
+                .font(MacTypo.mono(15, weight: .medium))
+                .textFieldStyle(.roundedBorder)
+                .onChange(of: code) { _, newValue in
+                  let cleaned = newValue.uppercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
+                  let capped = String(cleaned.prefix(6))
+                  if capped != newValue { code = capped }
+                }
+                .onSubmit { joinWithCode() }
+
+              Spacer(minLength: 4)
+              MacPrimaryButton(
+                title: "加入小院",
+                loading: isLoading("join-household"),
+                disabled: code.count != 6
+              ) {
+                joinWithCode()
+              }
+            }
+            .frame(minHeight: 165)
+          }
+        }
+        .frame(maxWidth: 680)
+
+        HStack(spacing: 14) {
+          MacSecondaryButton(
+            title: "刷新状态",
+            systemImage: "arrow.clockwise",
+            loading: isLoading("refresh")
+          ) {
+            runAction("refresh") {
+              try await controller.openYard()
+              syncDefaultConversation()
+            }
+          }
+          MacSecondaryButton(title: "退出登录", destructive: true) {
+            requestLogout()
+          }
+        }
+      }
+      .padding(.horizontal, 28)
+      .padding(.bottom, 40)
+      .frame(maxWidth: .infinity)
+    }
+  }
+
+  private func joinWithCode() {
+    guard code.count == 6 else { return }
+    let submitted = code
+    runAction("join-household") {
+      try await controller.join(submitted)
+      code = ""
+      syncDefaultConversation()
+      try? await controller.loadBilling()
+      showToast("已成功加入小院！", kind: .success)
+    }
+  }
+
+  // MARK: - 主工作台：NavigationSplitView
+
+  private var workspaceView: some View {
+    NavigationSplitView {
+      sidebarView
+        .navigationSplitViewColumnWidth(min: 210, ideal: 232, max: 270)
+    } detail: {
+      detailView
+        .background(MacPalette.bg)
+    }
+    .onAppear { syncDefaultConversation() }
+  }
+
+  private var sidebarView: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      // 小院顶卡
+      VStack(alignment: .leading, spacing: 6) {
+        HStack(spacing: 8) {
+          Circle()
+            .fill(MacPalette.switchOn)
+            .frame(width: 8, height: 8)
+          Text("团子小院")
+            .font(MacTypo.serif(18, bold: true))
+            .foregroundStyle(MacPalette.ink)
+          Spacer()
+          Button {
+            runAction("refresh") {
+              try await controller.openYard()
+              syncDefaultConversation()
+              showToast("小院状态已同步", kind: .success)
+            }
+          } label: {
+            if isLoading("refresh") {
+              ProgressView().controlSize(.small)
+            } else {
+              Image(systemName: "arrow.clockwise")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(MacPalette.ink3)
+            }
+          }
+          .buttonStyle(.plain)
+          .help("刷新小院 (⌘R)")
+          .keyboardShortcut("r", modifiers: .command)
+        }
+        if let yard = controller.yard {
+          Text(
+            "\(MacLocalization.destination(yard.location)) · \(MacLocalization.weather(yard.weather)) · 在线 \(max(1, controller.onlineMembers.count)) 人"
+          )
+          .font(MacTypo.sans(11.5))
+          .foregroundStyle(MacPalette.ink3)
+        }
+      }
+      .padding(.horizontal, 16)
+      .padding(.top, 16)
+      .padding(.bottom, 12)
+
+      Divider().overlay(MacPalette.divider)
+
+      ScrollView {
+        VStack(alignment: .leading, spacing: 18) {
+          sidebarGroup("聊天空间") {
+            ForEach(rooms, id: \.id) { room in
+              sidebarRow(
+                title: room.title,
+                systemImage: room.isGroup ? "bubble.left.and.bubble.right" : "bubble.left",
+                selected: selection == .room(room.id)
+              ) {
+                selection = .room(room.id)
+                conversation = room.id
+              }
+            }
+          }
+
+          sidebarGroup("日常") {
+            sidebarRow(
+              title: "日记本",
+              systemImage: "book.closed",
+              badge: diaries.isEmpty ? nil : "\(diaries.count)",
+              selected: selection == .diary
+            ) {
+              selection = .diary
+            }
+            let openTickets = controller.tickets.filter { ["running", "waiting_input", "queued", "scheduled"].contains($0.status) }.count
+            sidebarRow(
+              title: "提醒与托付",
+              systemImage: "clock",
+              badge: openTickets > 0 ? "\(openTickets)" : nil,
+              selected: selection == .tickets
+            ) {
+              selection = .tickets
+            }
+          }
+
+          sidebarGroup("小院管理") {
+            sidebarRow(
+              title: "邀请与模型设置",
+              systemImage: "slider.horizontal.3",
+              badge: controller.keyMask == nil ? "未配密钥" : nil,
+              badgeAccent: controller.keyMask == nil,
+              selected: selection == .settings
+            ) {
+              selection = .settings
+            }
+          }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 14)
+      }
+    }
+    .background(MacPalette.sidebar)
+  }
+
+  private func sidebarGroup<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+      Text(title)
+        .font(MacTypo.sans(11, weight: .medium))
+        .foregroundStyle(MacPalette.ink4)
+        .padding(.horizontal, 8)
+        .padding(.bottom, 2)
+      content()
+    }
+  }
+
+  private func sidebarRow(
+    title: String,
+    systemImage: String,
+    badge: String? = nil,
+    badgeAccent: Bool = false,
+    selected: Bool,
+    action: @escaping () -> Void
+  ) -> some View {
+    Button(action: action) {
+      HStack(spacing: 9) {
+        Image(systemName: systemImage)
+          .font(.system(size: 13, weight: selected ? .semibold : .regular))
+          .foregroundStyle(selected ? MacPalette.accent : MacPalette.ink3)
+          .frame(width: 18)
+        Text(title)
+          .font(MacTypo.sans(13.5, weight: selected ? .semibold : .regular))
+          .foregroundStyle(selected ? MacPalette.ink : MacPalette.ink2)
+        Spacer()
+        if let badge {
+          Text(badge)
+            .font(MacTypo.sans(11, weight: .medium))
+            .monospacedDigit()
+            .foregroundStyle(badgeAccent ? MacPalette.accent : MacPalette.ink3)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(
+              badgeAccent ? MacPalette.accentSoft : MacPalette.chip,
+              in: Capsule(style: .continuous)
+            )
+        }
+      }
+      .padding(.horizontal, 10)
+      .padding(.vertical, 8)
+      .background(
+        selected ? MacPalette.card : Color.clear,
+        in: RoundedRectangle(cornerRadius: MacMetrics.radiusSm, style: .continuous)
+      )
+      .shadow(color: selected ? MacPalette.shadow : .clear, radius: 4, y: 1)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+  }
+
+  @ViewBuilder
+  private var detailView: some View {
+    switch selection {
+    case .diary:
+      diaryWorkspaceView
+    case .tickets:
+      ticketsWorkspaceView
+    case .settings:
+      settingsWorkspaceView
+    case .room(let roomId):
+      chatWorkspaceView(roomId: roomId)
+    case nil:
+      if let first = rooms.first {
+        chatWorkspaceView(roomId: first.id)
+      } else {
+        settingsWorkspaceView
+      }
+    }
+  }
+
+  // MARK: - 小院与独立气泡聊天工作区
+
+  private func chatWorkspaceView(roomId: String) -> some View {
+    let roomTitle = rooms.first(where: { $0.id == roomId })?.title ?? "我和团子"
+    let messages = controller.messages(in: roomId)
+    let streamingId = messages.last(where: { $0.isCat && $0.status == .streaming })?.id
+
+    return VStack(spacing: 0) {
+      // 顶部：小院实况与快捷互动卡片
+      yardRibbonCard
+        .padding(.horizontal, 20)
+        .padding(.top, 14)
+        .padding(.bottom, 10)
+
+      // 若未配置 BYOK 密钥，温和提醒并提供一键直达（不阻断逛小院）
+      if controller.keyMask == nil {
+        HStack(spacing: 10) {
+          Text("尚未配置家庭对话模型密钥（BYOK），配置后团子就能在这里和你聊天。")
+            .font(MacTypo.sans(12.5))
+            .foregroundStyle(MacPalette.paperInk)
+          Spacer()
+          MacSecondaryButton(title: "去配置模型密钥") {
+            selection = .settings
+          }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(
+          MacPalette.paper,
+          in: RoundedRectangle(cornerRadius: MacMetrics.radiusCard, style: .continuous)
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: MacMetrics.radiusCard, style: .continuous)
+            .stroke(MacPalette.paperRule, lineWidth: 1)
+        )
+        .padding(.horizontal, 20)
+        .padding(.bottom, 10)
+      }
+
+      // 会话子顶栏
+      HStack {
+        Text(roomTitle)
+          .font(MacTypo.serif(17, bold: true))
+          .foregroundStyle(MacPalette.ink)
+        Spacer()
+        if controller.hasMoreHistory(in: roomId) && !messages.isEmpty {
+          MacSecondaryButton(
+            title: "加载更早消息",
+            loading: isLoading("older-\(roomId)")
+          ) {
+            runAction("older-\(roomId)") {
+              let count = try await controller.loadOlderMessages(in: roomId)
+              if count == 0 { showToast("已经是最早的聊天记录了。", kind: .info) }
+            }
+          }
+        }
+      }
+      .padding(.horizontal, 22)
+      .padding(.bottom, 6)
+
+      Divider().overlay(MacPalette.divider)
+
+      // 气泡消息流
+      ScrollViewReader { scroller in
+        ScrollView {
+          LazyVStack(alignment: .leading, spacing: 10) {
+            if messages.isEmpty {
+              VStack(spacing: 8) {
+                Text("还没有消息")
+                  .font(MacTypo.serif(17))
+                  .foregroundStyle(MacPalette.ink2)
+                Text("在下方和团子说第一句话，它住在院子里，随时听你说。")
+                  .font(MacTypo.sans(13))
+                  .foregroundStyle(MacPalette.ink3)
+              }
+              .frame(maxWidth: .infinity)
+              .padding(.vertical, 64)
+            } else {
+              ForEach(messages) { message in
+                chatBubbleRow(message)
+                  .id(message.id)
+              }
+            }
+          }
+          .padding(.horizontal, 22)
+          .padding(.vertical, 16)
+        }
+        .onChange(of: messages.last?.id) { _, lastId in
+          if let lastId {
+            withAnimation(.easeOut(duration: 0.18)) {
+              scroller.scrollTo(lastId, anchor: .bottom)
+            }
+          }
+        }
+        .onChange(of: messages.last?.content) { _, _ in
+          guard let lastId = messages.last?.id else { return }
+          guard streamScrollTask == nil else { return }
+          streamScrollTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 90_000_000)
+            streamScrollTask = nil
+            scroller.scrollTo(lastId, anchor: .bottom)
+          }
+        }
+        .onAppear {
+          if let lastId = messages.last?.id {
+            scroller.scrollTo(lastId, anchor: .bottom)
+          }
+        }
+      }
+
+      Divider().overlay(MacPalette.divider)
+
+      // 底部吸底多行输入栏
+      HStack(alignment: .bottom, spacing: 10) {
+        TextField("想和团子说什么…", text: $draft, axis: .vertical)
+          .lineLimit(1...5)
+          .textFieldStyle(.plain)
+          .font(MacTypo.sans(14))
+          .foregroundStyle(MacPalette.ink)
+          .padding(.horizontal, 14)
+          .padding(.vertical, 10)
+          .background(
+            MacPalette.card,
+            in: RoundedRectangle(cornerRadius: MacMetrics.radiusControl, style: .continuous)
+          )
+          .overlay(
+            RoundedRectangle(cornerRadius: MacMetrics.radiusControl, style: .continuous)
+              .stroke(MacPalette.rule, lineWidth: 1)
+          )
+          .onSubmit {
+            if streamingId == nil { sendDraft(in: roomId) }
+          }
+
+        if let streamingId {
+          MacSecondaryButton(title: "停止生成", systemImage: "stop.fill", destructive: true) {
+            runAction("cancel-turn") {
+              try await controller.cancelTurn(streamingId)
+            }
+          }
+        } else {
+          MacPrimaryButton(
+            title: "发送",
+            disabled: draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+          ) {
+            sendDraft(in: roomId)
+          }
+        }
+      }
+      .padding(.horizontal, 20)
+      .padding(.vertical, 12)
+      .background(MacPalette.bg)
+    }
+  }
+
+  private var yardRibbonCard: some View {
+    MacCard(padding: 14, background: MacPalette.paper.opacity(0.65), border: MacPalette.paperRule) {
+      VStack(alignment: .leading, spacing: 10) {
+        HStack(alignment: .center, spacing: 10) {
+          if let yard = controller.yard {
+            VStack(alignment: .leading, spacing: 3) {
+              Text(
+                "团子在「\(MacLocalization.destination(yard.location))」· \(MacLocalization.activity(yard.activity))"
+              )
+              .font(MacTypo.serif(15.5, bold: true))
+              .foregroundStyle(MacPalette.ink)
+              Text(
+                "心情\(MacLocalization.mood(yard.mood)) · 天气\(MacLocalization.weather(yard.weather)) · 水碗 \(Int(yard.waterLevel * 100))% · 在线 \(max(1, controller.onlineMembers.count)) 人"
+              )
+              .font(MacTypo.sans(12))
+              .monospacedDigit()
+              .foregroundStyle(MacPalette.ink3)
+            }
+          } else {
+            Text("正在同步院子里的团子…")
+              .font(MacTypo.sans(13))
+              .foregroundStyle(MacPalette.ink3)
+          }
+
+          Spacer()
+
+          HStack(spacing: 6) {
+            MacSecondaryButton(title: "倒水", systemImage: "drop", loading: isLoading("pour")) {
+              runAction("pour") {
+                try await controller.act(.pourWater)
+                showToast("给团子倒满水了。", kind: .success)
+              }
+            }
+            MacSecondaryButton(title: "摸摸", systemImage: "hand.raised", loading: isLoading("pet")) {
+              runAction("pet") {
+                try await controller.act(.pet)
+                showToast("团子舒服地晃了晃尾巴。", kind: .info)
+              }
+            }
+          }
+        }
+
+        if controller.yard != nil {
+          HStack(spacing: 10) {
+            HStack(spacing: 6) {
+              Picker("陪坐地点", selection: $seatDestination) {
+                ForEach(YardDestination.allCases, id: \.self) { dest in
+                  Text(MacLocalization.destination(dest)).tag(dest)
+                }
+              }
+              .labelsHidden()
+              .frame(width: 96)
+              MacSecondaryButton(title: "邀它陪坐", loading: isLoading("seat")) {
+                runAction("seat") {
+                  try await controller.act(.inviteSeat(seatDestination))
+                  showToast("已邀请团子来\(MacLocalization.destination(seatDestination))坐一会儿。", kind: .info)
+                }
+              }
+            }
+
+            Spacer()
+
+            HStack(spacing: 4) {
+              ForEach([Weather.sunny, .cloudy, .rain], id: \.self) { w in
+                let active = selectedWeather == w
+                Button {
+                  selectedWeather = w
+                  runAction("weather") {
+                    try await controller.act(.setWeather(w))
+                  }
+                } label: {
+                  Text(MacLocalization.weather(w))
+                    .font(MacTypo.sans(12, weight: active ? .semibold : .regular))
+                    .foregroundStyle(active ? MacPalette.accent : MacPalette.ink3)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(
+                      active ? MacPalette.card : Color.clear,
+                      in: Capsule(style: .continuous)
+                    )
+                }
+                .buttonStyle(.plain)
+              }
+            }
+            .padding(3)
+            .background(MacPalette.inset.opacity(0.8), in: Capsule(style: .continuous))
+          }
+        }
+      }
+    }
+  }
+
+  private func chatBubbleRow(_ message: CloudProjectedMessage) -> some View {
+    let isSelf = !message.isCat && message.senderName == "我"
+    let failed: CloudError? = {
+      if case .failed(let err) = message.status { return err ?? .server }
+      return nil
+    }()
+
+    return HStack(alignment: .top, spacing: 10) {
+      if isSelf { Spacer(minLength: 60) }
+
+      VStack(alignment: isSelf ? .trailing : .leading, spacing: 4) {
+        if !isSelf {
+          Text(message.senderName)
+            .font(MacTypo.sans(11.5, weight: .medium))
+            .foregroundStyle(MacPalette.ink3)
+            .padding(.horizontal, 4)
+        }
+
+        let bodyText = message.content.isEmpty ? "正在想…" : message.content
+        Text(bodyText)
+          .font(MacTypo.sans(14))
+          .lineSpacing(4)
+          .foregroundStyle(MacPalette.ink)
+          .textSelection(.enabled)
+          .padding(.horizontal, 14)
+          .padding(.vertical, 10)
+          .background(
+            isSelf ? MacPalette.bubbleUser : MacPalette.bubbleCat,
+            in: RoundedRectangle(cornerRadius: MacMetrics.radiusLg, style: .continuous)
+          )
+          .overlay(
+            RoundedRectangle(cornerRadius: MacMetrics.radiusLg, style: .continuous)
+              .stroke(failed != nil ? MacPalette.accent : MacPalette.rule.opacity(0.45), lineWidth: 1)
+          )
+          .macSoftShadow()
+          .opacity(message.status == .sending ? 0.68 : 1)
+
+        if let label = statusLabel(for: message) {
+          HStack(spacing: 8) {
+            Text(label)
+              .font(MacTypo.sans(11))
+              .foregroundStyle(failed != nil ? MacPalette.accent : MacPalette.ink3)
+
+            if message.isPending, let opId = message.clientOpId, failed != nil {
+              Button("重试") {
+                runAction("retry-\(opId)") { try await controller.retryPendingOp(opId) }
+              }
+              .buttonStyle(.link)
+              .font(MacTypo.sans(11.5))
+
+              Button("丢弃") {
+                runAction("discard-\(opId)") { try await controller.discardPendingOp(opId) }
+              }
+              .buttonStyle(.link)
+              .font(MacTypo.sans(11.5))
+            }
+
+            if let err = failed,
+              err == .byok_unauthorized || err == .byok_quota_exceeded || err == .model_error
+            {
+              Button("去配置密钥") { selection = .settings }
+                .buttonStyle(.link)
+                .font(MacTypo.sans(11.5))
+            }
+          }
+          .padding(.horizontal, 4)
+        }
+      }
+
+      if !isSelf { Spacer(minLength: 60) }
+    }
+  }
+
+  // MARK: - 日记本工作区
+
+  private var diaryWorkspaceView: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 20) {
+        Text("日记本")
+          .font(MacTypo.serif(24, bold: true))
+          .foregroundStyle(MacPalette.ink)
+
+        MacCard(padding: 18) {
+          VStack(alignment: .leading, spacing: 12) {
+            Text("记下今天的一件事")
+              .font(MacTypo.serif(16, bold: true))
+              .foregroundStyle(MacPalette.ink)
+            TextField("写点什么…", text: $diaryDraft, axis: .vertical)
+              .lineLimit(3...6)
+              .textFieldStyle(.plain)
+              .font(MacTypo.sans(14))
+              .padding(10)
+              .background(
+                MacPalette.bg,
+                in: RoundedRectangle(cornerRadius: MacMetrics.radiusSm, style: .continuous)
+              )
+            HStack {
+              Toggle("允许团子阅读这条日记", isOn: $diaryCatAllowed)
+                .toggleStyle(.switch)
+                .font(MacTypo.sans(13))
+              Spacer()
+              MacPrimaryButton(
+                title: "保存日记",
+                disabled: diaryDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+              ) {
+                saveDiaryDraftIfPossible()
+              }
+            }
+          }
+        }
+
+        if diaries.isEmpty {
+          VStack(spacing: 8) {
+            Text("还没有日记记录")
+              .font(MacTypo.serif(17))
+              .foregroundStyle(MacPalette.ink2)
+            Text("写下随手的小事，你可以逐条决定要不要给团子看。")
+              .font(MacTypo.sans(13))
+              .foregroundStyle(MacPalette.ink3)
+          }
+          .frame(maxWidth: .infinity)
+          .padding(.vertical, 48)
+        } else {
+          LazyVStack(spacing: 12) {
+            ForEach(diaries) { item in
+              MacCard(
+                padding: 16,
+                background: item.isCatDiary ? MacPalette.paper : MacPalette.card,
+                border: item.isCatDiary ? MacPalette.paperRule : MacPalette.rule.opacity(0.6)
+              ) {
+                VStack(alignment: .leading, spacing: 8) {
+                  HStack(spacing: 8) {
+                    Text(item.dateKey.isEmpty ? "未标日期" : item.dateKey)
+                      .font(MacTypo.mono(11.5))
+                      .foregroundStyle(MacPalette.ink3)
+                    Text("·")
+                      .foregroundStyle(MacPalette.ink4)
+                    Text(item.isCatDiary ? "团子的日记" : (item.catAllowed ? "团子可读" : "仅自己可见"))
+                      .font(MacTypo.sans(12, weight: .medium))
+                      .foregroundStyle(item.isCatDiary ? MacPalette.paperInk : MacPalette.ink3)
+
+                    if item.isPending {
+                      let badge =
+                        item.failedReason?.localizedMessage
+                        ?? (!item.catAllowed && item.confirmedCatAllowed == true ? "撤回待同步" : "待同步")
+                      Text(badge)
+                        .font(MacTypo.sans(11, weight: .medium))
+                        .foregroundStyle(MacPalette.accent)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(MacPalette.accentSoft, in: Capsule())
+                    }
+
+                    Spacer()
+
+                    if !item.isCatDiary {
+                      MacSecondaryButton(title: item.catAllowed ? "撤回团子阅读" : "开放给团子") {
+                        runAction("diary-vis-\(item.id)") {
+                          try await controller.updateDiaryVisibility(
+                            cloudId: item.cloudId,
+                            pendingOpId: item.isPending ? item.clientOpId : nil,
+                            date: item.dateKey.isEmpty ? Self.todayKey() : item.dateKey,
+                            content: item.content,
+                            catAllowed: !item.catAllowed)
+                        }
+                      }
+                    }
+
+                    if item.isPending, let opId = item.clientOpId, item.failedReason != nil {
+                      MacSecondaryButton(title: "重试") {
+                        runAction("retry-\(opId)") { try await controller.retryPendingOp(opId) }
+                      }
+                      MacSecondaryButton(title: "丢弃", destructive: true) {
+                        runAction("discard-\(opId)") { try await controller.discardPendingOp(opId) }
+                      }
+                    }
+                  }
+
+                  Text(item.content)
+                    .font(MacTypo.sans(14))
+                    .lineSpacing(4)
+                    .foregroundStyle(MacPalette.ink)
+                    .textSelection(.enabled)
+                }
+              }
+            }
+          }
+        }
+      }
+      .padding(24)
+    }
+  }
+
+  // MARK: - 提醒与托付工作区
+
+  private var ticketsWorkspaceView: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 20) {
+        HStack {
+          Text("提醒与托付")
+            .font(MacTypo.serif(24, bold: true))
+            .foregroundStyle(MacPalette.ink)
+          Spacer()
+          MacSecondaryButton(
+            title: "刷新事项",
+            systemImage: "arrow.clockwise",
+            loading: isLoading("tickets")
+          ) {
+            runAction("tickets") {
+              try await controller.refreshTickets()
+            }
+          }
+        }
+
+        MacCard(padding: 18) {
+          VStack(alignment: .leading, spacing: 12) {
+            Text("和团子约个时间")
+              .font(MacTypo.serif(16, bold: true))
+              .foregroundStyle(MacPalette.ink)
+            HStack(spacing: 10) {
+              TextField("让团子稍后提醒你…", text: $reminderDraft)
+                .textFieldStyle(.roundedBorder)
+              Stepper("\(reminderMinutes) 分钟后", value: $reminderMinutes, in: 1...1440, step: 5)
+                .monospacedDigit()
+                .frame(width: 135)
+              MacPrimaryButton(
+                title: "记下提醒",
+                loading: isLoading("new-reminder"),
+                disabled: activeConversation.isEmpty
+                  || reminderDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+              ) {
+                let text = reminderDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty, !activeConversation.isEmpty else { return }
+                let targetRoom = activeConversation
+                let minutes = reminderMinutes
+                runAction("new-reminder") {
+                  let dueAt = Int(Date().timeIntervalSince1970 * 1000) + minutes * 60_000
+                  _ = try await controller.createReminder(
+                    in: targetRoom, content: text, dueAt: dueAt)
+                  reminderDraft = ""
+                  showToast("已记下提醒，\(minutes) 分钟后团子会来叫你。", kind: .success)
+                }
+              }
+            }
+          }
+        }
+
+        if controller.tickets.isEmpty {
+          VStack(spacing: 8) {
+            Text("还没有进行中的约定或托付")
+              .font(MacTypo.serif(17))
+              .foregroundStyle(MacPalette.ink2)
+            Text("约好的时间到了，团子会准时提醒你。")
+              .font(MacTypo.sans(13))
+              .foregroundStyle(MacPalette.ink3)
+          }
+          .frame(maxWidth: .infinity)
+          .padding(.vertical, 48)
+        } else {
+          LazyVStack(spacing: 12) {
+            ForEach(controller.tickets, id: \.id) { ticket in
+              let draftBinding = Binding<String>(
+                get: { supplementDrafts[ticket.id] ?? "" },
+                set: { supplementDrafts[ticket.id] = $0 }
+              )
+              MacCard(padding: 16) {
+                VStack(alignment: .leading, spacing: 10) {
+                  HStack {
+                    Text(MacLocalization.ticketKind(ticket.kind))
+                      .font(MacTypo.sans(12, weight: .semibold))
+                      .foregroundStyle(MacPalette.ink2)
+                    Text(MacLocalization.ticketStatus(ticket.status))
+                      .font(MacTypo.sans(11.5, weight: .medium))
+                      .foregroundStyle(
+                        ticket.status == "waiting_input" ? MacPalette.accent : MacPalette.ink3
+                      )
+                      .padding(.horizontal, 8)
+                      .padding(.vertical, 2)
+                      .background(
+                        ticket.status == "waiting_input" ? MacPalette.accentSoft : MacPalette.chip,
+                        in: Capsule()
+                      )
+                    Spacer()
+                    if ["running", "waiting_input", "queued", "scheduled"].contains(ticket.status) {
+                      MacSecondaryButton(title: "取消", destructive: true) {
+                        runAction("cancel-ticket-\(ticket.id)") {
+                          try await controller.cancelTicket(ticket.id)
+                          showToast("已取消该事项。", kind: .info)
+                        }
+                      }
+                    }
+                  }
+
+                  if let body = ticket.content ?? ticket.question, !body.isEmpty {
+                    Text(body)
+                      .font(MacTypo.sans(14))
+                      .foregroundStyle(MacPalette.ink)
+                      .textSelection(.enabled)
+                  }
+
+                  if ticket.status == "waiting_input" {
+                    HStack(spacing: 8) {
+                      TextField("补充说明…", text: draftBinding)
+                        .textFieldStyle(.roundedBorder)
+                      MacPrimaryButton(
+                        title: "提交补充",
+                        loading: isLoading("sup-\(ticket.id)"),
+                        disabled: draftBinding.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                      ) {
+                        let text = draftBinding.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !text.isEmpty else { return }
+                        runAction("sup-\(ticket.id)") {
+                          try await controller.supplementTicket(ticket.id, content: text)
+                          supplementDrafts.removeValue(forKey: ticket.id)
+                          showToast("补充信息已交给团子。", kind: .success)
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      .padding(24)
+    }
+  }
+
+  // MARK: - 小院、邀请与模型设置工作区
+
+  private var settingsWorkspaceView: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 20) {
+        Text("邀请与模型设置")
+          .font(MacTypo.serif(24, bold: true))
+          .foregroundStyle(MacPalette.ink)
+
+        if !controller.legacyPendingOps.isEmpty {
+          legacyRecoveryBanner
+        }
+
+        // 邀请伴侣
+        MacCard(padding: 18) {
+          VStack(alignment: .leading, spacing: 12) {
+            HStack {
+              VStack(alignment: .leading, spacing: 3) {
+                Text("邀请伴侣一起养")
+                  .font(MacTypo.serif(17, bold: true))
+                  .foregroundStyle(MacPalette.ink)
+                Text("生成 6 位邀请码，对方在 iOS 或 macOS 上输入即可加入你们的小院。")
+                  .font(MacTypo.sans(12.5))
+                  .foregroundStyle(MacPalette.ink3)
+              }
+              Spacer()
+              MacPrimaryButton(
+                title: controller.inviteCode.isEmpty ? "生成 6 位邀请码" : "重新生成",
+                loading: isLoading("invite")
+              ) {
+                copiedInvite = false
+                runAction("invite") {
+                  try await controller.invite()
+                  showToast("已生成新邀请码。", kind: .success)
+                }
+              }
+            }
+
+            if !controller.inviteCode.isEmpty {
+              HStack(spacing: 12) {
+                Text(controller.inviteCode)
+                  .font(MacTypo.mono(22, weight: .semibold))
+                  .foregroundStyle(MacPalette.ink)
+                  .textSelection(.enabled)
+                Spacer()
+                MacSecondaryButton(
+                  title: copiedInvite ? "已复制" : "复制邀请码",
+                  systemImage: copiedInvite ? "checkmark" : "doc.on.doc"
+                ) {
+                  NSPasteboard.general.clearContents()
+                  NSPasteboard.general.setString(controller.inviteCode, forType: .string)
+                  copiedInvite = true
+                  showToast("邀请码已复制到剪贴板。", kind: .success)
+                }
+              }
+              .padding(.horizontal, 14)
+              .padding(.vertical, 12)
+              .background(
+                MacPalette.paper,
+                in: RoundedRectangle(cornerRadius: MacMetrics.radiusCard, style: .continuous)
+              )
+              .overlay(
+                RoundedRectangle(cornerRadius: MacMetrics.radiusCard, style: .continuous)
+                  .stroke(MacPalette.paperRule, lineWidth: 1)
+              )
+            }
+          }
+        }
+
+        // BYOK 模型配置
+        MacCard(padding: 18) {
+          VStack(alignment: .leading, spacing: 12) {
+            HStack {
+              Text("家庭模型密钥（BYOK）")
+                .font(MacTypo.serif(17, bold: true))
+                .foregroundStyle(MacPalette.ink)
+              Spacer()
+              if let mask = controller.keyMask {
+                Text("已配置 · \(mask)")
+                  .font(MacTypo.mono(11.5))
+                  .foregroundStyle(MacPalette.switchOn)
+                  .padding(.horizontal, 9)
+                  .padding(.vertical, 3)
+                  .background(MacPalette.chip, in: Capsule())
+              } else {
+                Text("未配置")
+                  .font(MacTypo.sans(11.5, weight: .medium))
+                  .foregroundStyle(MacPalette.accent)
+                  .padding(.horizontal, 9)
+                  .padding(.vertical, 3)
+                  .background(MacPalette.accentSoft, in: Capsule())
+              }
+            }
+
+            Text("单把密钥经信封加密保存在云端小院，自动分配 Smart（对话）与 Fast（记忆/路由）双档模型。")
+              .font(MacTypo.sans(12.5))
+              .foregroundStyle(MacPalette.ink3)
+
+            HStack {
+              Text("服务商")
+                .font(MacTypo.sans(13))
+                .foregroundStyle(MacPalette.ink2)
+                .frame(width: 64, alignment: .leading)
+              Picker("模型服务商", selection: $provider) {
+                ForEach(ByokProviderPreset.allCases, id: \.self) { p in
+                  Text(MacLocalization.provider(p)).tag(p)
+                }
+              }
+              .labelsHidden()
+              .frame(maxWidth: 220)
+            }
+
+            if provider == .custom {
+              TextField("兼容接口地址（如 https://api.example.com/v1）", text: $baseUrl)
+                .textFieldStyle(.roundedBorder)
+              HStack {
+                TextField("对话模型（smart）", text: $smart).textFieldStyle(.roundedBorder)
+                TextField("快速模型（fast）", text: $fast).textFieldStyle(.roundedBorder)
+              }
+            }
+
+            HStack(spacing: 10) {
+              SecureField("粘贴模型 API Key（保存后清空输入框）", text: $key)
+                .textFieldStyle(.roundedBorder)
+              MacPrimaryButton(
+                title: "验证并保存",
+                loading: isLoading("byok"),
+                disabled: key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                  || (provider == .custom
+                    && (baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                      || smart.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                      || fast.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+              ) {
+                let submitted = key.trimmingCharacters(in: .whitespacesAndNewlines)
+                key = ""
+                runAction("byok") {
+                  try await controller.configure(
+                    provider,
+                    key: submitted,
+                    verify: true,
+                    baseUrl: provider == .custom
+                      ? baseUrl.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+                    smart: provider == .custom
+                      ? smart.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+                    fast: provider == .custom
+                      ? fast.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+                  )
+                  showToast("模型密钥验证通过并已保存。", kind: .success)
+                }
+              }
+            }
+          }
+        }
+
+        // 用量与个人数据导出
+        MacCard(padding: 18) {
+          VStack(alignment: .leading, spacing: 12) {
+            Text("用量与数据")
+              .font(MacTypo.serif(17, bold: true))
+              .foregroundStyle(MacPalette.ink)
+
+            HStack(spacing: 10) {
+              MacSecondaryButton(
+                title: "刷新近 30 天用量",
+                systemImage: "chart.bar",
+                loading: isLoading("billing")
+              ) {
+                runAction("billing") {
+                  try await controller.loadBilling()
+                  showToast("已刷新用量账单。", kind: .info)
+                }
+              }
+              MacSecondaryButton(
+                title: "导出个人数据到文件",
+                systemImage: "square.and.arrow.up",
+                loading: isLoading("export")
+              ) {
+                exportPersonalData()
+              }
+            }
+
+            if let usage = controller.usage {
+              Text("今日后台剩余 \(usage.remainingBackgroundTokens) Token · 近 30 天共 \(usage.rows.count) 条调用记录")
+                .font(MacTypo.sans(12.5))
+                .monospacedDigit()
+                .foregroundStyle(MacPalette.ink3)
+            }
+            if let file = exportedFileName {
+              Text("最近已导出：\(file)")
+                .font(MacTypo.sans(12))
+                .foregroundStyle(MacPalette.ink3)
+            }
+          }
+        }
+
+        serverDisclosureCard
+
+        // 账号操作
+        MacCard(padding: 18) {
+          HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+              Text("账号与关系")
+                .font(MacTypo.serif(16, bold: true))
+                .foregroundStyle(MacPalette.ink)
+              Text("退出登录仅清理本机缓存；退出小院会先提醒你导出数据，并删除你的私有记录。")
+                .font(MacTypo.sans(12.5))
+                .foregroundStyle(MacPalette.ink3)
+            }
+            Spacer()
+            MacSecondaryButton(title: "退出登录", loading: isLoading("logout")) {
+              requestLogout()
+            }
+            MacSecondaryButton(title: "退出小院…", destructive: true) {
+              confirmLeave = true
+            }
+          }
+        }
+      }
+      .padding(24)
+    }
+  }
+
+  private var legacyRecoveryBanner: some View {
+    MacCard(padding: 14, background: MacPalette.paper, border: MacPalette.paperRule) {
+      HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 4) {
+          Text("发现 \(controller.legacyPendingOps.count) 条旧版未归属草稿")
+            .font(MacTypo.sans(13.5, weight: .semibold))
+            .foregroundStyle(MacPalette.ink)
+          Text("已安全隔离，避免跨账号同步。你可以先导出备份再清理。")
+            .font(MacTypo.sans(12))
+            .foregroundStyle(MacPalette.ink3)
+        }
+        Spacer()
+        MacSecondaryButton(title: "导出旧草稿") { exportLegacyDrafts() }
+        MacSecondaryButton(title: "清理…", destructive: true) { confirmClearLegacy = true }
+      }
+    }
+  }
+
+  private var serverDisclosureCard: some View {
+    MacCard(padding: 14) {
+      VStack(alignment: .leading, spacing: 10) {
+        Button {
+          withAnimation(.easeOut(duration: 0.18)) { showServerConfig.toggle() }
+        } label: {
+          HStack {
+            Text("云端服务连接设置")
+              .font(MacTypo.sans(13, weight: .medium))
+              .foregroundStyle(MacPalette.ink2)
+            Spacer()
+            if !controller.healthStatus.isEmpty {
+              Text(controller.healthStatus)
+                .font(MacTypo.sans(11.5))
+                .foregroundStyle(MacPalette.ink3)
+            }
+            Image(systemName: showServerConfig ? "chevron.up" : "chevron.down")
+              .font(.system(size: 11, weight: .medium))
+              .foregroundStyle(MacPalette.ink3)
+          }
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+
+        if showServerConfig {
+          HStack(spacing: 8) {
+            TextField("云端地址（如 https://... 或 http://127.0.0.1:8787）", text: $serverURLInput)
+              .font(MacTypo.mono(12))
+              .textFieldStyle(.roundedBorder)
+            if onSwitchServerURL != nil {
+              MacSecondaryButton(title: "切换地址") { switchServer() }
+            }
+            MacSecondaryButton(title: "测连通", loading: isLoading("health")) {
+              runAction("health") {
+                let status = try await controller.probeHealth()
+                showToast(status.ok ? "云端在线（\(status.service)）" : "云端响应异常", kind: status.ok ? .success : .error)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // MARK: - 动作辅助与非阻塞反馈
+
+  private var activeConversation: String {
+    if case .room(let id) = selection { return id }
+    if !conversation.isEmpty { return conversation }
     return controller.primaryConversationId ?? ""
   }
 
-  private var activeStreamingTurnId: String? {
-    messages.last(where: { $0.status == .streaming })?.id
+  private func isLoading(_ key: String) -> Bool {
+    loadingActions.contains(key)
   }
 
-  private func syncDefaultConversation() {
-    if conversation.isEmpty, let primary = controller.primaryConversationId {
-      conversation = primary
+  private func showToast(_ message: String, kind: MacToastKind) {
+    toastTask?.cancel()
+    toast = MacToastState(kind: kind, message: message)
+    let duration: UInt64 = kind == .error ? 5_000_000_000 : 3_200_000_000
+    toastTask = Task { @MainActor in
+      try? await Task.sleep(nanoseconds: duration)
+      guard !Task.isCancelled else { return }
+      toast = nil
     }
   }
 
-  private func clearSessionDrafts() {
-    draft = ""
-    diaryDraft = ""
-    reminderDraft = ""
-    supplementDraft = ""
-    code = ""
-    conversation = ""
-    exportedFileName = nil
+  private func dismissToast() {
+    toastTask?.cancel()
+    toast = nil
   }
 
-  private func switchServer() {
-    let trimmed = serverURLInput.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let url = URL(string: trimmed), let scheme = url.scheme,
-      ["http", "https"].contains(scheme.lowercased())
-    else {
-      notice = "服务地址需以 http:// 或 https:// 开头。"
-      return
+  private func bootstrapSignedInSession() async {
+    loadingActions.insert("bootstrap")
+    defer { loadingActions.remove("bootstrap") }
+    do {
+      try await controller.autoBootstrapIfNeeded()
+      syncDefaultConversation()
+      if let weather = controller.yard?.weather { selectedWeather = weather }
+    } catch CloudError.forbidden {
+      // 用户已登录但还没有小院，自然落入 householdOnboardingView
+    } catch let err as CloudError {
+      showToast(err.localizedMessage, kind: .error)
+    } catch {
+      showToast("云端暂时没连上，恢复网络后会自动重连。", kind: .info)
     }
-    let canonical = CloudEndpointKey.canonical(url)
-    serverURLInput = canonical
-    guard canonical != controller.endpointKey else { return }
-    onSwitchServerURL?(URL(string: canonical) ?? url)
   }
 
-  private func sendDraftIfPossible() {
+  private func runAction(_ id: String, _ work: @escaping () async throws -> Void) {
+    guard !loadingActions.contains(id) else { return }
+    loadingActions.insert(id)
+    Task { @MainActor in
+      defer { loadingActions.remove(id) }
+      do {
+        try await work()
+      } catch let error as CloudError {
+        showToast(error.localizedMessage, kind: .error)
+      } catch {
+        showToast("操作失败：\(error.localizedDescription)", kind: .error)
+      }
+    }
+  }
+
+  private func requestLogout() {
+    runAction("logout") {
+      do {
+        try await controller.disconnect(leaving: false, discardUnsynced: false)
+        showToast("已退出登录。", kind: .info)
+      } catch CloudError.unsyncedChanges {
+        confirmDiscardLogout = true
+      }
+    }
+  }
+
+  private func sendDraft(in roomId: String) {
     let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-    let convId = activeConversation
-    guard !convId.isEmpty, !text.isEmpty else { return }
-    perform {
-      try await controller.queueMessage(text, in: convId)
-      if draft.trimmingCharacters(in: .whitespacesAndNewlines) == text { draft = "" }
+    guard !text.isEmpty, !roomId.isEmpty else { return }
+    runAction("send-msg") {
+      try await controller.queueMessage(text, in: roomId)
+      draft = ""
       try await controller.syncQueued()
     }
   }
@@ -564,39 +1579,72 @@ import UniformTypeIdentifiers
   private func saveDiaryDraftIfPossible() {
     let text = diaryDraft.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty else { return }
-    let allow = diaryCatAllowed
-    perform {
-      try await controller.queueDiary(text, date: Self.todayKey(), catAllowed: allow)
-      if diaryDraft.trimmingCharacters(in: .whitespacesAndNewlines) == text { diaryDraft = "" }
+    let allowed = diaryCatAllowed
+    let day = Self.todayKey()
+    runAction("save-diary") {
+      try await controller.queueDiary(text, date: day, catAllowed: allowed)
+      diaryDraft = ""
       try await controller.syncQueued()
-      notice = "日记已保存并同步。"
+      showToast("日记已保存。", kind: .success)
     }
   }
 
-  private func saveExportToDisk(_ data: Data, defaultName: String? = nil) throws -> URL? {
+  private func exportPersonalData() {
+    runAction("export") {
+      let data = try await controller.exportPersonal()
+      if let savedURL = try await saveExportToDiskAsync(data, defaultName: "cattt-personal-export-\(Self.todayKey()).json") {
+        exportedFileName = savedURL.lastPathComponent
+        showToast("已导出个人数据到 \(savedURL.lastPathComponent)。", kind: .success)
+      }
+    }
+  }
+
+  private func exportLegacyDrafts() {
+    runAction("export-legacy") {
+      let data = try controller.exportLegacyPendingOpsData()
+      if let savedURL = try await saveExportToDiskAsync(data, defaultName: "cattt-legacy-drafts-\(Self.todayKey()).json") {
+        showToast("已导出旧草稿到 \(savedURL.lastPathComponent)。", kind: .success)
+      }
+    }
+  }
+
+  private func switchServer() {
+    let trimmed = serverURLInput.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let url = URL(string: trimmed),
+      let scheme = url.scheme?.lowercased(),
+      ["http", "https"].contains(scheme),
+      url.host != nil
+    else {
+      showToast("服务地址格式无效，请填写 http:// 或 https:// 开头的地址。", kind: .error)
+      return
+    }
+    onSwitchServerURL?(url)
+  }
+
+  private func syncDefaultConversation() {
+    if let primary = controller.primaryConversationId {
+      if conversation.isEmpty || !rooms.contains(where: { $0.id == conversation }) {
+        conversation = primary
+      }
+      if selection == nil {
+        selection = .room(conversation)
+      } else if case .room(let current) = selection, !rooms.contains(where: { $0.id == current }) {
+        selection = .room(primary)
+      }
+    }
+  }
+
+  private func saveExportToDiskAsync(_ data: Data, defaultName: String) async throws -> URL? {
     let panel = NSSavePanel()
-    panel.nameFieldStringValue = defaultName ?? "cattt-export-\(Self.todayKey()).json"
     panel.allowedContentTypes = [.json]
     panel.canCreateDirectories = true
-    guard panel.runModal() == .OK, let targetURL = panel.url else { return nil }
-    try data.write(to: targetURL, options: .atomic)
-    return targetURL
-  }
-
-  private var messages: [CloudProjectedMessage] {
-    CloudProjection.messages(
-      in: activeConversation,
-      snapshot: controller.snapshot,
-      stream: controller.session.stream,
-      pendingOps: controller.pendingOps,
-      currentUserId: controller.currentUserId)
-  }
-
-  private var diaries: [CloudProjectedDiary] {
-    CloudProjection.diaries(
-      snapshot: controller.snapshot,
-      pendingOps: controller.pendingOps
-    ).reversed()
+    panel.nameFieldStringValue = defaultName
+    let response = await panel.begin()
+    guard response == .OK, let url = panel.url else { return nil }
+    try await Task.detached(priority: .userInitiated) {
+      try data.write(to: url, options: .atomic)
+    }.value
+    return url
   }
 
   private func statusLabel(for message: CloudProjectedMessage) -> String? {
@@ -604,49 +1652,12 @@ import UniformTypeIdentifiers
     case .sending: return "发送中…"
     case .streaming: return "回复中…"
     case .stopped: return "已停止"
-    case .failed(let err): return err?.localizedMessage ?? "未完成"
+    case .failed(let error): return error?.localizedMessage ?? "发送失败"
     case .sent, .done: return nil
     }
   }
 
-  private func destinationLabel(_ dest: YardDestination) -> String {
-    switch dest {
-    case .house: "小屋"
-    case .tree: "树荫"
-    case .bed: "猫窝"
-    case .grass: "草地"
-    case .pond: "池塘"
-    case .fence: "栅栏"
-    }
-  }
-
-  private func weatherLabel(_ w: Weather) -> String {
-    switch w {
-    case .sunny: "晴"
-    case .cloudy: "阴"
-    case .rain: "雨"
-    }
-  }
-
   private static func todayKey() -> String {
-    let f = DateFormatter()
-    f.locale = Locale(identifier: "en_US_POSIX")
-    f.dateFormat = "yyyy-MM-dd"
-    return f.string(from: Date())
-  }
-
-  private func perform(_ action: @escaping () async throws -> Void) {
-    busy = true
-    notice = ""
-    Task {
-      defer { busy = false }
-      do {
-        try await action()
-      } catch let error as CloudError {
-        notice = error.localizedMessage
-      } catch {
-        notice = "操作未完成：\(error.localizedDescription)"
-      }
-    }
+    dayFormatter.string(from: Date())
   }
 }

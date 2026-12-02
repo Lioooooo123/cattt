@@ -11,6 +11,7 @@ private final class CloudAppRootModel: ObservableObject {
   @Published private(set) var controller: CloudSessionController?
   @Published private(set) var initError: String?
   let deviceId: String
+  private var switchTask: Task<Void, Never>?
 
   init() {
     let defaults = UserDefaults.standard
@@ -21,20 +22,25 @@ private final class CloudAppRootModel: ObservableObject {
     let envURL = ProcessInfo.processInfo.environment["CATTT_CLOUD_URL"].flatMap(URL.init(string:))
     let savedURL = defaults.string(forKey: Self.urlKey).flatMap(URL.init(string:))
     let initialURL = envURL ?? savedURL ?? URL(string: "http://127.0.0.1:8787")!
-    loadController(for: initialURL)
+    openController(for: initialURL)
   }
 
   func switchServer(to url: URL) {
     let canonical = CloudEndpointKey.canonical(url)
     UserDefaults.standard.set(canonical, forKey: Self.urlKey)
-    loadController(for: URL(string: canonical) ?? url)
+    let target = URL(string: canonical) ?? url
+    switchTask?.cancel()
+    let previous = controller
+    switchTask = Task { @MainActor [weak self] in
+      if let previous {
+        await previous.invalidate()
+      }
+      guard let self, !Task.isCancelled else { return }
+      self.openController(for: target)
+    }
   }
 
-  private func loadController(for baseURL: URL) {
-    let previous = controller
-    if let previous {
-      Task { await previous.invalidate() }
-    }
+  private func openController(for baseURL: URL) {
     do {
       let support =
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -49,9 +55,11 @@ private final class CloudAppRootModel: ObservableObject {
       let next = try CloudSessionController(baseURL: baseURL, path: dbPath, tokens: store)
       controller = next
       initError = nil
-      next.inspectLegacyPendingOps(at: legacyPath)
-      if next.signedIn {
-        Task { await next.migrateLegacyPendingOpsIfNeeded(from: legacyPath) }
+      Task { @MainActor in
+        await next.inspectLegacyPendingOpsAsync(at: legacyPath)
+        if next.signedIn {
+          await next.migrateLegacyPendingOpsIfNeeded(from: legacyPath)
+        }
       }
     } catch {
       controller = nil
@@ -72,7 +80,7 @@ struct CatttCloudApp: App {
           onSwitchServerURL: { root.switchServer(to: $0) }
         )
         .id(controller.endpointKey)
-        .frame(minWidth: 520, minHeight: 640)
+        .frame(minWidth: 780, minHeight: 580)
       } else {
         VStack(spacing: 12) {
           Text("无法启动团子小院").font(.headline)
@@ -82,5 +90,6 @@ struct CatttCloudApp: App {
         .frame(minWidth: 360, minHeight: 200)
       }
     }
+    .defaultSize(width: 1040, height: 720)
   }
 }

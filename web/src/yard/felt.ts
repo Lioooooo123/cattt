@@ -146,4 +146,5 @@ export function feltify(root: THREE.Object3D, skip: string[]) {
     }
     mesh.material = felt;
   });
+  for (const source of cache.keys()) source.dispose();
 }

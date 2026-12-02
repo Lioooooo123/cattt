@@ -5,6 +5,12 @@ import SwiftUI
 extension AppStore {
     static let rainSoundKey = "maomao.rainSound"
     static let weatherModeKey = "maomao.weatherMode"
+    private static let conditionsISOFormatter = ISO8601DateFormatter()
+    private static let conditionsTimeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f
+    }()
     private enum Keys {
         static let bowl = "maomao.bowlFilledAt", drink = "maomao.lastDrinkAt", visit = "maomao.lastVisitAt", created = "maomao.createdAt"
         static let temperament = "maomao.temperament", traits = "maomao.traits"
@@ -88,15 +94,26 @@ extension AppStore {
             }
             return
         }
-        if pouring > 0 { pouring = max(0, pouring - dt / 1.4) }
-        // 雨慢慢下起来、慢慢停：天气自己变是一分钟，用户手动切是三秒。逐帧推，三秒也不跳格。
-        let targetRain = weather == .rain ? 1.0 : 0.0
-        if rainAmount != targetRain {
-            let step = dt / (rainQuick ? 3 : 60)
-            rainAmount += max(-step, min(step, targetRain - rainAmount))
-            if rainAmount == targetRain { rainQuick = false }
-            let params = AtmosphereParams.at(hour: DayPhase.hour(of: currentDate()), weather: .rain, rainAmount: rainAmount)
-            if params != atmosphere { atmosphere = params }
+        if world.uses3D {
+            // 3D 模式下倒水与雨量过渡均在 WebGL 渲染层完成，Swift 端仅按 1Hz 更新逻辑，避免 60fps @Published 抖动。
+            if pouring > 0 { pouring = 0 }
+            let targetRain = weather == .rain ? 1.0 : 0.0
+            if rainAmount != targetRain {
+                let step = dt / (rainQuick ? 3 : 60)
+                rainAmount += max(-step, min(step, targetRain - rainAmount))
+                if rainAmount == targetRain { rainQuick = false }
+            }
+        } else {
+            if pouring > 0 { pouring = max(0, pouring - dt / 1.4) }
+            // 雨慢慢下起来、慢慢停：天气自己变是一分钟，用户手动切是三秒。逐帧推，三秒也不跳格。
+            let targetRain = weather == .rain ? 1.0 : 0.0
+            if rainAmount != targetRain {
+                let step = dt / (rainQuick ? 3 : 60)
+                rainAmount += max(-step, min(step, targetRain - rainAmount))
+                if rainAmount == targetRain { rainQuick = false }
+                let params = AtmosphereParams.at(hour: DayPhase.hour(of: currentDate()), weather: .rain, rainAmount: rainAmount)
+                if params != atmosphere { atmosphere = params }
+            }
         }
         conditionsClock += dt
         guard conditionsClock >= 1 else { return }
@@ -147,7 +164,7 @@ extension AppStore {
         world.setYardFacts(WorldYardFacts(mood: mood.mood.rawValue, moodReason: yardMoodReason,
                                           dayPhase: phase.rawValue, weather: w.rawValue,
                                           bowlFilledToday: bowlFull,
-                                          lastDrinkAt: lastDrinkAt.map { ISO8601DateFormatter().string(from: $0) },
+                                          lastDrinkAt: lastDrinkAt.map { Self.conditionsISOFormatter.string(from: $0) },
                                           placesToday: visitedPlacesToday))
         // 雨声：只在院子里、下雨时响
         rainSound.set(on: w == .rain && rainSoundEnabled && !yardProbeVisible && screen == .home && !mailboxOpen && !showsMe)
@@ -212,8 +229,7 @@ extension AppStore {
         facts.places = visitedPlacesToday
         facts.sentences = behavior.diarySentences
         let text = CatDiary.compose(facts)
-        let f = DateFormatter(); f.dateFormat = "HH:mm"
-        let time = f.string(from: now)
+        let time = Self.conditionsTimeFormatter.string(from: now)
         guard saveCatDiary(text: text, time: time, now: now) else { return }
     }
 

@@ -26,11 +26,12 @@ struct PrimaryButton<Label: View>: View {
                 .padding(.horizontal, horizontalPadding ?? 0)
                 .frame(height: height)
                 .modifier(PrimaryFill(enabled: enabled, glass: glass, subtle: subtle, shape: RoundedRectangle(cornerRadius: cornerRadius ?? (subtle ? height / 2 : Metrics.radiusControl))))
-                .modifier(ConditionalHardShadow(enabled: enabled && shadow && !glass))
+                .modifier(ConditionalButtonSoftShadow(enabled: enabled && shadow && !glass))
                 .padding(.vertical, tapSlop)
                 .contentShape(Rectangle())
         }
         .buttonStyle(PressScaleStyle())
+        .disabled(!enabled)
     }
 }
 
@@ -52,7 +53,7 @@ private struct PrimaryFill: ViewModifier {
     }
 }
 
-private struct ConditionalHardShadow: ViewModifier {
+private struct ConditionalButtonSoftShadow: ViewModifier {
     let enabled: Bool
 
     @ViewBuilder
@@ -77,20 +78,22 @@ struct TextLink: View {
     let action: () -> Void
 
     var body: some View {
-        Text(text)
-            .font(Typo.sans(size))
-            .foregroundStyle(color)
-            .padding(.bottom, underlineGap)
-            // 下划线走 overlay 而不是 VStack —— Rectangle 没有固有宽度，
-            // 放进 VStack 再 fixedSize 会缩成默认的 10pt。
-            .overlay(alignment: .bottom) {
-                Rectangle()
-                    .fill(ruleColor ?? color)
-                    .frame(height: 1)
-            }
-            .contentShape(Rectangle())
-            .onTapGesture(perform: action)
-            .accessibilityAddTraits(.isButton)
+        Button(action: action) {
+            Text(text)
+                .font(Typo.sans(size))
+                .foregroundStyle(color)
+                .padding(.bottom, underlineGap)
+                // 下划线走 overlay 而不是 VStack —— Rectangle 没有固有宽度，
+                // 放进 VStack 再 fixedSize 会缩成默认的 10pt。
+                .overlay(alignment: .bottom) {
+                    Rectangle()
+                        .fill(ruleColor ?? color)
+                        .frame(height: 1)
+                }
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressScaleStyle())
     }
 }
 
@@ -186,8 +189,9 @@ struct BottomSheetScrim<Content: View>: View {
                 .background(Palette.card)
                 .clipShape(
                     UnevenRoundedRectangle(
-                        topLeadingRadius: Metrics.radiusControl,
-                        topTrailingRadius: Metrics.radiusControl
+                        topLeadingRadius: Metrics.radiusLg,
+                        topTrailingRadius: Metrics.radiusLg,
+                        style: .continuous
                     )
                 )
         }
@@ -208,17 +212,23 @@ struct LiquidGlass<S: Shape>: ViewModifier {
     /// 回退用的实色；nil 走 `SceneGlass`（场景上的透明玻璃）。
     var fallback: Color? = nil
 
+    @ViewBuilder
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
-            var glass = Glass.regular
-            if let tint { glass = glass.tint(tint) }
-            if interactive { glass = glass.interactive() }
-            return AnyView(content.glassEffect(glass, in: shape))
+            content.glassEffect(resolvedGlass, in: shape)
         } else if let fallback {
-            return AnyView(content.background(fallback, in: shape).softShadow())
+            content.background(fallback, in: shape).softShadow()
         } else {
-            return AnyView(content.sceneGlass(in: shape))
+            content.sceneGlass(in: shape)
         }
+    }
+
+    @available(iOS 26.0, *)
+    private var resolvedGlass: Glass {
+        var glass = Glass.regular
+        if let tint { glass = glass.tint(tint) }
+        if interactive { glass = glass.interactive() }
+        return glass
     }
 }
 
@@ -244,10 +254,13 @@ struct GlassGroup<Content: View>: View {
 
 /// 按下去缩到 0.96 —— 每个可按的东西都要在按下时有反应，悬停不算（触屏没有悬停）。
 struct PressScaleStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.96 : 1)
-            .animation(.easeOut(duration: Metrics.press), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
+            .opacity(configuration.isPressed && reduceMotion ? 0.72 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: Metrics.press), value: configuration.isPressed)
     }
 }
 
@@ -377,8 +390,9 @@ struct PaperSheet<Handle: View, Content: View>: View {
     private func paper(width: CGFloat, height: CGFloat, top: CGFloat) -> some View {
         // 滑出去的时候几何保持铺满，只有 dragOffset 在动。
         let p = (reduceMotion || slidOut) ? 1 : progress
+        let safeHeight = max(1, height)
         let startWidth: CGFloat = 0.6
-        let startHeight: CGFloat = 30 / height
+        let startHeight: CGFloat = 30 / safeHeight
         let sx = startWidth + (1 - startWidth) * p
         let sy = startHeight + (1 - startHeight) * p
         let dx = (anchor.x - width / 2) * (1 - p)
@@ -389,11 +403,11 @@ struct PaperSheet<Handle: View, Content: View>: View {
             handle()
                 .contentShape(Rectangle())
         }
-        .gesture(dragToDismiss(height: height))
+        .gesture(dragToDismiss(height: safeHeight))
         // 抓手和页首之外的地方才放内容，内容自己滚。
-        .modifier(PaperBody(content: content, height: height))
+        .modifier(PaperBody(content: content, height: safeHeight))
         .opacity(contentShown ? 1 : 0)
-        .frame(width: width, height: height, alignment: .top)
+        .frame(width: width, height: safeHeight, alignment: .top)
         .background {
             PageBackground().clipShape(UnevenRoundedRectangle(
                 topLeadingRadius: Metrics.radiusLg,
@@ -401,6 +415,7 @@ struct PaperSheet<Handle: View, Content: View>: View {
                 style: .continuous
             ))
         }
+        .preferredColorScheme(.light)
         .shadow(color: Palette.shadow, radius: 24, x: 0, y: -4)
         .opacity(paperOpacity)
         .rotationEffect(.degrees(-6 * (1 - p)), anchor: .top)

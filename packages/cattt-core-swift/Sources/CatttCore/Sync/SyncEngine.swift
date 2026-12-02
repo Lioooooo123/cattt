@@ -58,6 +58,7 @@ public actor SyncEngine {
     }
     try await catchUp()
     let queuedIds = try await store.pendingOps(includeFailed: false).map(\.clientOpId)
+    var dispatchedAny = false
     for opId in queuedIds {
       try Task.checkCancellation()
       guard let claimed = try await store.claimPendingOpForDispatch(opId) else { continue }
@@ -69,12 +70,14 @@ public actor SyncEngine {
             in: conversation, content: content, clientOpId: op.clientOpId)
           try await store.confirmSentMessage(
             op.clientOpId, userMessage: sent.userMessage, assistantMessage: sent.assistantMessage)
+          dispatchedAny = true
         case .diary(let id, let date, let content, let allowed):
           let saved = try await api.saveDiary(
             id: id, date: date, content: content, catAllowed: allowed, clientOpId: op.clientOpId)
           let promoted = try await store.confirmSavedDiary(
             op.clientOpId, id: saved.id, diary: saved.diary, date: date, content: content,
             catAllowed: allowed, isCreate: id == nil)
+          dispatchedAny = true
           if promoted { anotherPass = true }
         case .diaryFollowUp(_, let date, let content, let allowed):
           guard let resolvedId = claimed.resolvedDiaryId else { continue }
@@ -84,6 +87,7 @@ public actor SyncEngine {
           let promoted = try await store.confirmSavedDiary(
             op.clientOpId, id: saved.id, diary: saved.diary, date: date, content: content,
             catAllowed: allowed, isCreate: false)
+          dispatchedAny = true
           if promoted { anotherPass = true }
         }
       } catch {
@@ -94,7 +98,9 @@ public actor SyncEngine {
         throw error
       }
     }
-    try await catchUp()
+    if dispatchedAny {
+      try await catchUp()
+    }
   }
 
   private func catchUp() async throws {

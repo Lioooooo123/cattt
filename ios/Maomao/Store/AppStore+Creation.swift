@@ -107,20 +107,36 @@ extension AppStore {
         }
     }
 
-    func persistCreationDraft() {
-        guard !restoringCreation, !creationLoadFailed, let draft = currentCreationDraft else { return }
-        var archive = creationArchive
-        archive.draft = draft
-        saveCreation(archive)
+    func persistCreationDraft(immediate: Bool = false) {
+        guard !restoringCreation, !creationLoadFailed else { return }
+        creationPersistTask?.cancel()
+        if immediate {
+            creationPersistTask = nil
+            guard let draft = currentCreationDraft else { return }
+            var archive = creationArchive
+            archive.draft = draft
+            saveCreation(archive)
+            return
+        }
+        creationPersistTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled, let self, !self.restoringCreation, !self.creationLoadFailed,
+                  let draft = self.currentCreationDraft else { return }
+            var archive = self.creationArchive
+            archive.draft = draft
+            self.saveCreation(archive)
+        }
     }
 
     func retryCreationSave() {
-        persistCreationDraft()
+        persistCreationDraft(immediate: true)
         if !creationSaveFailed { resumeMeeting() }
     }
 
     @discardableResult
     private func commitDraft(_ draft: CreationDraft) -> Bool {
+        creationPersistTask?.cancel()
+        creationPersistTask = nil
         var archive = creationArchive
         archive.draft = draft
         guard saveCreation(archive) else { return false }
@@ -133,6 +149,7 @@ extension AppStore {
         // 保留已完成档案直到本轮确认；调试重走不会提前抹去旧身份。
         guard commitDraft(CreationDraft()) else { flash("创建资料没有保存成功，请重试"); return }
         cancelEverything()
+        world.yard3D?.stop()
         showsMe = false
         mailboxOpen = false
     }

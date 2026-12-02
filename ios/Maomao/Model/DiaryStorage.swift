@@ -2,31 +2,51 @@ import CryptoKit
 import Foundation
 
 enum DiaryDay {
+    private static let gregorian = Calendar(identifier: .gregorian)
+    private static let zhLocale = Locale(identifier: "zh_CN")
+    private static let labelCacheLock = NSLock()
+    private static var labelCache: [String: String] = [:]
+    private static var cachedZoneID = TimeZone.current.identifier
+
     static func key(for date: Date, timeZone: TimeZone = .current) -> String {
         // FormatStyle 是值类型，Foundation 复用内部格式化器；不在每秒检查和视图读取时重建。
         date.formatted(Date.ISO8601FormatStyle(timeZone: timeZone).year().month().day())
     }
 
     static func label(_ key: String) -> String {
-        let calendar = Calendar(identifier: .gregorian)
-        let locale = Locale(identifier: "zh_CN")
         let zone = TimeZone.current
+        labelCacheLock.lock()
+        if cachedZoneID != zone.identifier {
+            cachedZoneID = zone.identifier
+            labelCache.removeAll(keepingCapacity: true)
+        }
+        if let hit = labelCache[key] {
+            labelCacheLock.unlock()
+            return hit
+        }
+        labelCacheLock.unlock()
+
         let parser = Date.ParseStrategy(format: "\(year: .defaultDigits)-\(month: .twoDigits)-\(day: .twoDigits)",
-                                        locale: locale, timeZone: zone, calendar: calendar, isLenient: false)
+                                        locale: zhLocale, timeZone: zone, calendar: gregorian, isLenient: false)
         let date: Date
         if let parsed = try? parser.parse(key) {
             date = parsed
         } else {
             // 保留旧版非标准日期处理，例如二月三十日规范到三月二日。
             let legacy = DateFormatter()
-            legacy.calendar = calendar; legacy.locale = locale; legacy.timeZone = zone
+            legacy.calendar = gregorian; legacy.locale = zhLocale; legacy.timeZone = zone
             legacy.dateFormat = "yyyy-MM-dd"
             guard let parsed = legacy.date(from: key) else { return key }
             date = parsed
         }
-        return date.formatted(Date.VerbatimFormatStyle(
+        let formatted = date.formatted(Date.VerbatimFormatStyle(
             format: "\(year: .defaultDigits)年\(month: .defaultDigits)月\(day: .defaultDigits)日 · \(weekday: .wide)",
-            locale: locale, timeZone: zone, calendar: calendar))
+            locale: zhLocale, timeZone: zone, calendar: gregorian))
+        labelCacheLock.lock()
+        if labelCache.count > 256 { labelCache.removeAll(keepingCapacity: true) }
+        labelCache[key] = formatted
+        labelCacheLock.unlock()
+        return formatted
     }
 }
 

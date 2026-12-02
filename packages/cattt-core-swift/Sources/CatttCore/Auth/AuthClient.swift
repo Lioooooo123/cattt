@@ -18,6 +18,8 @@ public actor AuthClient {
   private var flight: Task<Tokens, Error>?
   private var generation = UUID()
   private var invalidated = false
+  private var cachedTokens: Tokens?
+  private var hasLoadedCache = false
   public init(
     baseURL: URL, session: URLSession = URLSession(configuration: .ephemeral), tokens: TokenStore
   ) {
@@ -29,9 +31,16 @@ public actor AuthClient {
     generation = UUID()
     flight?.cancel()
     flight = nil
+    cachedTokens = nil
+    hasLoadedCache = false
   }
   public func current() throws -> Tokens {
-    guard !invalidated, let tokens = try store.read() else { throw CloudError.unauthorized }
+    guard !invalidated else { throw CloudError.unauthorized }
+    if !hasLoadedCache {
+      cachedTokens = try store.read()
+      hasLoadedCache = true
+    }
+    guard let tokens = cachedTokens else { throw CloudError.unauthorized }
     return tokens
   }
   public func appleNonce() async throws -> AppleNonce {
@@ -75,6 +84,8 @@ public actor AuthClient {
         let updated = Tokens(
           accessToken: next.accessToken, refreshToken: next.refreshToken, userId: latest.userId)
         try store.write(updated)
+        cachedTokens = updated
+        hasLoadedCache = true
         return updated
       } catch let e as HTTPFailure { throw e.code }
     }
@@ -86,6 +97,8 @@ public actor AuthClient {
     flight?.cancel()
     flight = nil
     try store.write(tokens)
+    cachedTokens = tokens
+    hasLoadedCache = true
   }
   public func clear() throws { try replace(nil) }
   public func logout() async throws {

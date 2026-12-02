@@ -3,6 +3,9 @@ import Foundation
 struct HTTPFailure: Error { let status: Int, code: CloudError }
 struct Transport {
   let baseURL: URL, session: URLSession
+  private static let encoder = JSONEncoder()
+  private static let decoder = JSONDecoder()
+
   func request(
     _ method: String, _ path: String, _ body: Row? = nil, query: [URLQueryItem] = [],
     token: String? = nil
@@ -13,7 +16,7 @@ struct Transport {
     request.httpMethod = method
     if let token { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
     if let body {
-      request.httpBody = try JSONEncoder().encode(body)
+      request.httpBody = try Self.encoder.encode(body)
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     }
     return request
@@ -28,7 +31,7 @@ struct Transport {
     let (data, response) = try await session.data(for: request)
     guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
     guard (200..<300).contains(http.statusCode) else {
-      let code = (try? JSONDecoder().decode([String: CloudError].self, from: data))?["error"]
+      let code = (try? Self.decoder.decode([String: CloudError].self, from: data))?["error"]
       let fallback: CloudError =
         switch http.statusCode {
         case 401: .unauthorized
@@ -39,6 +42,6 @@ struct Transport {
         }
       throw HTTPFailure(status: http.statusCode, code: code ?? fallback)
     }
-    return try JSONDecoder().decode(T.self, from: data)
+    return try Self.decoder.decode(T.self, from: data)
   }
 }

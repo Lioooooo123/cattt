@@ -3,8 +3,10 @@ import SwiftUI
 /// 「记一下」底部抽屉。保存后按当前时间插入新碎片。
 struct CaptureSheet: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.screenInsets) private var insets
     @FocusState private var focused: Bool
     @State private var keyboardHeight: CGFloat = 0
+    @State private var saveTicks = 0
 
     var body: some View {
         BottomSheetScrim {
@@ -57,32 +59,41 @@ struct CaptureSheet: View {
                 }
 
                 HStack(spacing: 14) {
-                    Text(store.backend.isRemote ? (store.captureForCat ? "同步后团子可以阅读" : "同步到云端，仅自己可见") : "仅保存在本机")
+                    Text(store.backend.isRemote ? (store.captureForCat ? "同步后\(store.catName)可以阅读" : "同步到云端，仅自己可见") : "仅保存在本机")
                         .font(Typo.sans(12))
                         .foregroundStyle(Palette.ink3)
                     Spacer(minLength: 0)
 
-                    PrimaryButton(height: 44, horizontalPadding: 22) {
+                    PrimaryButton(
+                        height: Metrics.minTap,
+                        horizontalPadding: 22,
+                        enabled: !store.captureText.trimmed.isEmpty && store.captureText.utf16.count <= 10000 && !store.diaryLoadFailed
+                    ) {
+                        saveTicks += 1
                         store.saveCapture()
                     } label: {
                         Text("收好")
                             .font(Typo.sans(15))
                             .tracking(track(0.08, 15))
                     }
-                    .disabled(store.captureText.trimmed.isEmpty || store.captureText.utf16.count > 10000 || store.diaryLoadFailed)
                 }
             }
             .padding(.horizontal, 20)
             .padding(.top, 18)
-            .padding(.bottom, keyboardHeight > 0 ? keyboardHeight + 12 : 30)
+            .padding(.bottom, keyboardHeight > 0 ? keyboardHeight + 12 : max(insets.bottom, 16) + 14)
         }
+        .sensoryFeedback(.impact(weight: .light), trigger: saveTicks)
         .onAppear { focused = true }
         // 根视图忽略键盘安全区，和聊天页沿用同一屏幕坐标口径避让。
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
             let duration = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0.25
+            let screenHeight = UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .first?.screen.bounds.height ?? 0
+            let nextHeight = screenHeight > 0 ? max(0, screenHeight - frame.minY) : 0
             withAnimation(.easeOut(duration: duration)) {
-                keyboardHeight = max(0, UIScreen.main.bounds.height - frame.minY)
+                keyboardHeight = nextHeight
             }
         }
     }

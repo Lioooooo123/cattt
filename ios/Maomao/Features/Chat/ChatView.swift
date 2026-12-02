@@ -10,10 +10,12 @@ struct ChatView: View {
     @State private var sendTicks = 0
     @State private var composerHeight: CGFloat = 0
     @State private var resizeScroll: Task<Void, Never>?
+    @State private var streamScrollTask: Task<Void, Never>?
     @State private var browsingHistory = false
     @State private var draggingMessages = false
     @State private var nearBottom = true
-    @State private var rowFrames: [String: CGRect] = [:]
+    /// 使用非响应式引用盒缓存行坐标，避免滚动和流式回复期间以 60–120Hz 触发整页 SwiftUI 重绘。
+    @State private var rowFrameBox = ChatRowFrameBox()
 
     private var tone: ChatTone { ChatTone.from(store.atmosphere) }
 
@@ -25,13 +27,20 @@ struct ChatView: View {
         return store.world.scene.destinations[index]
     }
 
+    private var pendingCloudMessageCount: Int {
+        guard store.backend.isCloudV3 else { return 0 }
+        return store.messages.filter { $0.state == .sending || $0.state == .failed }.count
+    }
+
     var body: some View {
         ZStack {
             ChatBackground(tone: tone, place: catDestination.id, slot: store.dayPhase.rawValue, weather: store.weather.rawValue)
                 .ignoresSafeArea()
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.6), value: tone.isDark)
 
             VStack(spacing: 0) {
                 header
+                cloudQueueBanner
                 sourceCard
                 messageList
             }
@@ -44,7 +53,6 @@ struct ChatView: View {
             MemoryImpactView(action: action) { await store.refreshCounts() }
         }
         .environment(\.chatTone, tone)
-        .animation(.easeInOut(duration: 0.6), value: tone.isDark)
         .sensoryFeedback(.impact(weight: .light), trigger: sendTicks)
         .onPreferenceChange(ComposerHeightKey.self) { composerHeight = $0 }
         .task {
@@ -87,11 +95,78 @@ struct ChatView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
 
-
+            if store.backend.isCloudV3, store.cloudV3Conversations.count > 1 {
+                roomSwitcher
+            }
         }
         .padding(.leading, 12)
-        .padding(.trailing, 6)
+        .padding(.trailing, 12)
         .designTopInset(50)
+    }
+
+    private var roomSwitcher: some View {
+        let rooms = store.cloudV3Conversations
+        let currentTitle = rooms.first(where: { $0.id == store.cloudV3ConversationID })?.title ?? rooms.first?.title ?? "我和\(store.catName)"
+        return Menu {
+            ForEach(rooms, id: \.id) { room in
+                Button {
+                    browsingHistory = false
+                    store.switchCloudV3Conversation(room.id)
+                } label: {
+                    if room.id == store.cloudV3ConversationID {
+                        Label(room.title, systemImage: "checkmark")
+                    } else {
+                        Text(room.title)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Text(currentTitle)
+                    .font(Typo.sans(12, weight: .medium))
+                    .foregroundStyle(tone.ink)
+                Icons.chevronDown(size: IconSize.sm, color: tone.ink2)
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 34)
+            .background(tone.field, in: Capsule(style: .continuous))
+            .shadow(color: tone.separation, radius: 6, x: 0, y: 2)
+            .contentShape(Rectangle().inset(by: -6))
+        }
+        .accessibilityLabel("切换聊天空间，当前：\(currentTitle)")
+    }
+
+    @ViewBuilder
+    private var cloudQueueBanner: some View {
+        if store.backend.isCloudV3 {
+            if !store.cloudV3SignedIn || store.cloudV3?.session.needsHousehold == true {
+                Button { store.showsCloudV3Connect = true } label: {
+                    HStack(spacing: 8) {
+                        Text(store.cloudV3SignedIn ? "尚未加入云端小院，点此创建或输入邀请码" : "尚未登录云端小院，点此登录")
+                            .font(Typo.sans(12.5))
+                            .foregroundStyle(Palette.ink)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Icons.chevronRight(color: Palette.accent)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(Palette.paper.opacity(0.95), in: RoundedRectangle(cornerRadius: Metrics.radiusCard, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: Metrics.radiusCard, style: .continuous).stroke(Palette.paperRule, lineWidth: 1))
+                }
+                .buttonStyle(PressScaleStyle())
+                .padding(.horizontal, Metrics.gutterChat)
+                .padding(.top, 8)
+            } else if pendingCloudMessageCount > 0 {
+                HStack(spacing: 8) {
+                    Text("有 \(pendingCloudMessageCount) 条消息等待同步")
+                        .font(Typo.sans(12))
+                        .foregroundStyle(tone.ink2)
+                    Spacer()
+                }
+                .padding(.horizontal, Metrics.gutterChat + 4)
+                .padding(.top, 6)
+            }
+        }
     }
 
     /// 名字下面一行：团子在哪、这会儿是什么时候、什么天，交代背景为什么是这个样子。
@@ -176,8 +251,9 @@ struct ChatView: View {
                             Button {
                                 browsingHistory = true
                                 // 取下一条可见消息，避开第一页首行在插入后新增的分组间距。
+                                let snapshotFrames = rowFrameBox.frames
                                 let candidates = store.messages.dropFirst().compactMap { message -> (String, CGRect)? in
-                                    guard let frame = rowFrames[message.id], frame.minY >= 0, frame.minY < proxy.size.height else { return nil }
+                                    guard let frame = snapshotFrames[message.id], frame.minY >= 0, frame.minY < proxy.size.height else { return nil }
                                     return (message.id, frame)
                                 }
                                 let anchor = candidates.min { $0.1.minY < $1.1.minY }
@@ -258,7 +334,7 @@ struct ChatView: View {
                         endPoint: .bottom
                     )
                 )
-                .onPreferenceChange(ChatRowFramesKey.self) { rowFrames = $0 }
+                .onPreferenceChange(ChatRowFramesKey.self) { rowFrameBox.frames = $0 }
                 .onPreferenceChange(ChatBottomKey.self) { bottom in
                     nearBottom = bottom <= proxy.size.height + 48
                     // 只有用户拖动才进入翻历史；键盘、草稿和新消息改变尺寸时继续跟随。
@@ -271,11 +347,17 @@ struct ChatView: View {
                 }
                 .onChange(of: store.backend) { browsingHistory = false }
                 .onChange(of: store.messages.last?.id) { if !browsingHistory { scrollToBottom(scroller) } }
-                .onChange(of: store.messages.last?.text) { if !browsingHistory { scrollToBottom(scroller, animated: false) } }
+                .onChange(of: store.messages.last?.text) {
+                    guard !browsingHistory else { return }
+                    scheduleStreamScroll(scroller)
+                }
                 .onChange(of: store.isWaiting) { if !browsingHistory { scrollToBottom(scroller) } }
                 .onChange(of: composerHeight) { if !browsingHistory { scrollAfterResize(scroller) } }
                 .onChange(of: proxy.size.height) { if !browsingHistory { scrollAfterResize(scroller) } }
-                .onDisappear { resizeScroll?.cancel() }
+                .onDisappear {
+                    resizeScroll?.cancel()
+                    streamScrollTask?.cancel()
+                }
                 .onAppear {
                     if let id = store.notificationMessageID { browsingHistory = true; scroller.scrollTo(id, anchor: .center) }
                     else { browsingHistory = false; scrollToBottom(scroller, animated: false) }
@@ -310,6 +392,17 @@ struct ChatView: View {
         resizeScroll = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(350))
             guard !Task.isCancelled else { return }
+            scrollToBottom(scroller, animated: false)
+        }
+    }
+
+    /// 流式回复期间节流贴底，减少高频 token 带来的冗余滚动布局。
+    private func scheduleStreamScroll(_ scroller: ScrollViewProxy) {
+        guard streamScrollTask == nil else { return }
+        streamScrollTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(90))
+            streamScrollTask = nil
+            guard !Task.isCancelled, !browsingHistory else { return }
             scrollToBottom(scroller, animated: false)
         }
     }
@@ -430,4 +523,8 @@ private struct ChatRowFramesKey: PreferenceKey {
     static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
         value.merge(nextValue(), uniquingKeysWith: { _, new in new })
     }
+}
+
+private final class ChatRowFrameBox {
+    var frames: [String: CGRect] = [:]
 }

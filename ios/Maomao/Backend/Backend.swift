@@ -23,6 +23,9 @@ struct BackendConfig: Equatable {
     var accountID: String? = nil
     var pairedHost: PairedHost? = nil
     var isRemote: Bool { mode != .mock }
+    var isCloudV3: Bool { mode == .cloudV3 }
+    /// 旧版单人局域网 v1 后端（仅保留本地调试/兼容，不应对 Cloud V3 暴露 v1 失效入口）。
+    var isLegacyRemote: Bool { mode == .local || mode == .paired }
     var storageIdentity: String {
         if let pairedHost, mode == .paired { return pairedHost.storageIdentity }
         if mode == .cloudV3 {
@@ -53,24 +56,36 @@ struct BackendConfig: Equatable {
         if let paired = PairVault.load() {
             return BackendConfig(mode: .paired, baseURL: paired.url(host: paired.hosts[0]), token: paired.deviceToken, accountID: paired.accountID, pairedHost: paired)
         }
-        #if DEBUG
         let defaults = UserDefaults.standard
         let mode = Mode(rawValue: defaults.string(forKey: "backendMode") ?? "") ?? .mock
-        if mode == .local || mode == .cloudV3 {
-            return BackendConfig(mode: mode, baseURL: defaults.string(forKey: "backendURL").flatMap(URL.init(string:)) ?? localURL,
-                                 token: mode == .cloudV3 ? "" : (defaults.string(forKey: "backendToken") ?? ""))
+        if mode == .cloudV3 {
+            return BackendConfig(
+                mode: .cloudV3,
+                baseURL: defaults.string(forKey: "backendURL").flatMap(URL.init(string:)) ?? localURL,
+                token: ""
+            )
+        }
+        #if DEBUG
+        if mode == .local {
+            return BackendConfig(mode: .local, baseURL: defaults.string(forKey: "backendURL").flatMap(URL.init(string:)) ?? localURL,
+                                 token: defaults.string(forKey: "backendToken") ?? "")
         }
         #endif
         return BackendConfig(mode: .mock, baseURL: localURL, token: "")
     }
 
     func save() {
-        #if DEBUG
         let defaults = UserDefaults.standard
+        if mode == .cloudV3 || mode == .mock {
+            defaults.set(mode.rawValue, forKey: "backendMode")
+            if mode == .cloudV3 {
+                defaults.set(baseURL.absoluteString, forKey: "backendURL")
+            }
+            return
+        }
+        #if DEBUG
         defaults.set(mode.rawValue, forKey: "backendMode")
-        if mode == .cloudV3 {
-            defaults.set(baseURL.absoluteString, forKey: "backendURL")
-        } else if CredentialPersistencePolicy.maySaveDeveloperToken(mode: mode.rawValue, accountID: accountID) {
+        if CredentialPersistencePolicy.maySaveDeveloperToken(mode: mode.rawValue, accountID: accountID) {
             defaults.set(baseURL.absoluteString, forKey: "backendURL")
             defaults.set(token, forKey: "backendToken")
         }

@@ -3,6 +3,7 @@ import SwiftUI
 /// 创建流程：欢迎 → 气质 1/3 → 命名 2/3 → 初次见面 3/3。
 struct OnboardingView: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
@@ -10,18 +11,18 @@ struct OnboardingView: View {
 
             VStack(spacing: 0) {
                 if store.creationLoadFailed || store.creationSaveFailed {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(store.creationLoadFailed ? "创建资料暂时无法读取，原件已保留" : "创建资料没有保存成功，请重试")
-                            .font(Typo.sans(13.5))
-                            .foregroundStyle(Palette.ink2)
-                        Button(store.creationLoadFailed ? "重新读取" : "重试保存") {
-                            if store.creationLoadFailed { store.loadCreation() } else { store.retryCreationSave() }
+                    ListContainer {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(store.creationLoadFailed ? "创建资料暂时无法读取，原件已保留" : "创建资料没有保存成功，请重试")
+                                .font(Typo.sans(13.5))
+                                .foregroundStyle(Palette.ink2)
+                            TextLink(text: store.creationLoadFailed ? "重新读取" : "重试保存", size: 14) {
+                                if store.creationLoadFailed { store.loadCreation() } else { store.retryCreationSave() }
+                            }
                         }
-                        .font(Typo.sans(14))
-                        .foregroundStyle(Palette.accent)
-                        .frame(minHeight: Metrics.minTap)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, Metrics.gutterOnboarding)
                     .designTopInset(56)
                 }
@@ -32,14 +33,15 @@ struct OnboardingView: View {
 
                 Group {
                     switch store.onboarding {
-                    case .welcome: WelcomeStep()
-                    case .temperament: TemperamentStep()
-                    case .naming: NamingStep()
-                    case .firstMeeting: FirstMeetingStep()
+                    case .welcome: WelcomeStep().transition(.opacity)
+                    case .temperament: TemperamentStep().transition(.opacity)
+                    case .naming: NamingStep().transition(.opacity)
+                    case .firstMeeting: FirstMeetingStep().transition(.opacity)
                     case nil: EmptyView()
                     }
                 }
                 .disabled(store.creationLoadFailed)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: store.onboarding)
             }
             .ignoresSafeArea(.container, edges: [.top, .bottom])
         }
@@ -62,6 +64,7 @@ struct OnboardingView: View {
                     Capsule()
                         .fill(Palette.accent)
                         .frame(width: proxy.size.width * CGFloat(step.stepNumber) / 3)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.28), value: step.stepNumber)
                 }
             }
             .frame(height: 3)
@@ -79,6 +82,7 @@ struct OnboardingView: View {
 /// A0 欢迎 —— 反预期声明，是产品定位的一部分，不要删。
 struct WelcomeStep: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.screenInsets) private var insets
 
     var body: some View {
         VStack(spacing: 0) {
@@ -130,7 +134,7 @@ struct WelcomeStep: View {
 
             Spacer(minLength: 0)
 
-            VStack(spacing: 15) {
+            VStack(spacing: 12) {
                 PrimaryButton(subtle: true) {
                     store.onboardingNext()
                 } label: {
@@ -139,10 +143,22 @@ struct WelcomeStep: View {
                         .tracking(track(0.1, 16))
                 }
 
-
+                Button {
+                    store.showsCloudV3Connect = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Text("已有云端小院？去登录或输入邀请码")
+                            .font(Typo.sans(13))
+                            .foregroundStyle(Palette.ink3)
+                        Icons.chevronRight(size: IconSize.sm, color: Palette.ink3)
+                    }
+                    .frame(minHeight: Metrics.minTap)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressScaleStyle())
             }
             .padding(.horizontal, 30)
-            .padding(.bottom, 44)
+            .padding(.bottom, max(insets.bottom, 16) + 22)
         }
     }
 }

@@ -50,9 +50,12 @@ enum DiaryDay {
     }
 
     /// 列表里用的短日期：今年省掉年份，「星期六」收成「周六」。例：11月29日 · 周六。
-    static func shortLabel(_ key: String) -> String {
+    static func shortLabel(_ key: String, now: Date = Date(), timeZone: TimeZone = .current) -> String {
         let full = label(key)
-        let thisYear = "\(gregorian.component(.year, from: Date()))年"
+        guard full != key else { return key }
+        var calendar = gregorian
+        calendar.timeZone = timeZone
+        let thisYear = "\(calendar.component(.year, from: now))年"
         let trimmed = full.hasPrefix(thisYear) ? String(full.dropFirst(thisYear.count)) : full
         return trimmed.replacingOccurrences(of: "星期", with: "周")
     }

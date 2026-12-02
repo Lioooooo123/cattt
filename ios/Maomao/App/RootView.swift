@@ -44,7 +44,7 @@ struct RootView: View {
 
                 if !store.yardProbeVisible {
                     screen.environment(\.screenInsets, proxy.safeAreaInsets)
-                        .accessibilityHidden(store.mailboxOpen)
+                        .accessibilityHidden(store.onboarding == nil && store.mailboxOpen)
                 }
 
                 // 日记纸：从信箱里抽出来，盖在院子上。

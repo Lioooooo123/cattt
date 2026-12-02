@@ -52,6 +52,7 @@ struct MessageRow: View {
                         .font(Typo.sans(11))
                         .foregroundStyle(tone.hint)
                         .padding(.horizontal, 6)
+                        .accessibilityHidden(true)
                 }
 
                 VStack(alignment: (message.isCat || isPartnerMessage) ? .leading : .trailing, spacing: 5) {

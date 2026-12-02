@@ -233,6 +233,8 @@ struct DiaryPaperView: View {
                             .font(Typo.sans(12))
                             .tabularNumbers()
                             .foregroundStyle(Palette.ink3)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                             .frame(minWidth: 100, alignment: .leading)
 
                         Text(records.first?.text ?? "")

@@ -71,6 +71,11 @@ struct DiaryStorageTests {
         let thisYearKey = DiaryDay.key(for: Calendar(identifier: .gregorian).date(from: DateComponents(year: year, month: 3, day: 1))!)
         check(!DiaryDay.shortLabel(thisYearKey).contains("年") && DiaryDay.shortLabel(thisYearKey).hasPrefix("3月1日 · 周"), "短日期：今年省略年份")
         check(DiaryDay.shortLabel("\(year - 1)-11-07").hasPrefix("\(year - 1)年11月7日 · 周"), "短日期：往年保留年份")
+        check(DiaryDay.shortLabel("星期一") == "星期一", "短日期：无法解析的键原样保留")
+        // 跨年时以传入时区的“今年”为准：UTC 2026-12-31T17:00 在上海已是 2027 年。
+        let crossing = ISO8601DateFormatter().date(from: "2026-12-31T17:00:00Z")!
+        check(DiaryDay.shortLabel("2026-12-31", now: crossing, timeZone: TimeZone(identifier: "Asia/Shanghai")!).hasPrefix("2026年"), "短日期：跨年按传入时区判断年份")
+        check(DiaryDay.shortLabel("2026-12-31", now: crossing, timeZone: TimeZone(identifier: "America/Los_Angeles")!).hasPrefix("12月31日"), "短日期：跨年按传入时区判断年份")
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let a = DiaryStorage(url: root.appendingPathComponent("a/records.json"))

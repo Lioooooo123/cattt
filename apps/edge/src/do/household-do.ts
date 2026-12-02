@@ -2,6 +2,13 @@ import { DurableObject } from "cloudflare:workers";
 import { Hono } from "hono";
 import { z } from "zod";
 import {
+  claimTriage,
+  recordForPartner,
+  settings,
+  setProactive,
+  shouldPush,
+  updateTimezone,
+  uuidv7,
   createDeepSeekWebSearch,
   withApiKey,
   destinationIds,
@@ -44,6 +51,7 @@ import {
 } from "@cattt/core";
 import type { Env, JobParams } from "../env";
 import { DoSqlDriver } from "./sql-driver";
+import { runTriage } from "./triage";
 import { notifyPublished } from "../push/apns";
 const clock = systemClock;
 const byok = z.strictObject({
@@ -138,8 +146,21 @@ export class HouseholdDO extends DurableObject<Env> {
     app.use("*", async (c, next) => {
       const member = c.req.header("x-member") ?? "";
       assertViewer(this.db, { viewerMemberId: member, scope: "dm" });
+      updateTimezone(this.db, clock.now(), member, c.req.header("X-Timezone"));
       c.set("member", member);
       await next();
+    });
+    app.get("/settings", (c) =>
+      c.json({
+        allowProactive: !!settings(this.db, c.var.member)?.allow_proactive,
+      }),
+    );
+    app.put("/settings", async (c) => {
+      const body = z
+        .strictObject({ allowProactive: z.boolean() })
+        .parse(await c.req.json());
+      setProactive(this.db, clock.now(), c.var.member, body.allowProactive);
+      return c.json(body);
     });
     app.get("/bootstrap", (c) => c.json(this.service.bootstrap(c.var.member)));
     app.get("/sync", (c) =>
@@ -195,7 +216,16 @@ export class HouseholdDO extends DurableObject<Env> {
             [c.var.member],
           )
           .map((r) => r.id)
-          .filter((id) => !online.includes(id));
+          .filter(
+            (memberId) =>
+              !online.includes(memberId) &&
+              shouldPush({
+                db: this.db,
+                now: clock.now(),
+                memberId,
+                kind: "system",
+              }),
+          );
         this.ctx.waitUntil(
           notifyPublished(this.env, recipients, result.userMessage.id),
         );
@@ -288,7 +318,11 @@ export class HouseholdDO extends DurableObject<Env> {
         })
         .parse({ ...providerPresets[b.provider], ...b });
       if (b.verify) {
-        await this.gateway().probe({ ...config, provider: b.provider, key: b.key });
+        await this.gateway().probe({
+          ...config,
+          provider: b.provider,
+          key: b.key,
+        });
       }
       const result = await configureByok(
         this.db,
@@ -334,21 +368,30 @@ export class HouseholdDO extends DurableObject<Env> {
           z.strictObject({ water: z.boolean() }),
         ])
         .parse(await c.req.json());
-      if ("water" in action)
-        return c.json(
-          this.advance(
-            false,
-            action.water ? { type: "pour_water" } : undefined,
-          ),
-        );
-      return c.json(
-        this.advance(
-          false,
-          action.type === "invite_seat"
+      const interaction =
+        "water" in action
+          ? action.water
+            ? { type: "pour_water" as const }
+            : undefined
+          : action.type === "invite_seat"
             ? { ...action, memberId: c.var.member }
-            : action,
-        ),
-      );
+            : action;
+      const intent = this.db.transaction(() => {
+        const result = this.advance(false, interaction);
+        if (interaction) {
+          const actionId = c.req.header("Idempotency-Key") || uuidv7(clock);
+          recordForPartner(
+            this.db,
+            clock,
+            c.var.member,
+            `yard:${c.var.member}:${actionId}:1`,
+            interaction,
+          );
+        }
+        return result;
+      });
+      await this.reconcileAlarm();
+      return c.json(intent);
     });
     app.get("/ws", (c) => {
       if (c.req.header("Upgrade")?.toLowerCase() !== "websocket")
@@ -529,7 +572,9 @@ export class HouseholdDO extends DurableObject<Env> {
   }
   private gateway() {
     return createModelGateway({
-      db: this.db, clock, kek: this.kek(),
+      db: this.db,
+      clock,
+      kek: this.kek(),
       fetcher: this.env.MODEL_TRANSPORT?.fetch.bind(this.env.MODEL_TRANSPORT),
     });
   }
@@ -576,7 +621,9 @@ export class HouseholdDO extends DurableObject<Env> {
               throw new DomainError("byok_unauthorized");
             return withApiKey(this.kek(), record, async (key) => key);
           },
-          fetcher: this.env.MODEL_TRANSPORT?.fetch.bind(this.env.MODEL_TRANSPORT),
+          fetcher: this.env.MODEL_TRANSPORT?.fetch.bind(
+            this.env.MODEL_TRANSPORT,
+          ),
         }),
       );
     } catch {
@@ -612,7 +659,24 @@ export class HouseholdDO extends DurableObject<Env> {
         notifyPublished(
           this.env,
           (JSON.parse(r.report_json).recipients as string[]).filter(
-            (m) => !this.online().includes(m),
+            (memberId) =>
+              !this.online().includes(memberId) &&
+              shouldPush({
+                db: this.db,
+                now: clock.now(),
+                memberId,
+                kind:
+                  r.kind === "reminder"
+                    ? "reminder"
+                    : r.kind === "delegation" &&
+                        !(
+                          report &&
+                          typeof report === "object" &&
+                          "diaryDate" in report
+                        )
+                      ? "report"
+                      : "system",
+              }),
           ),
           id,
           typeof report === "object" && report && "diaryDate" in report
@@ -756,6 +820,22 @@ export class HouseholdDO extends DurableObject<Env> {
     });
     await this.reconcileAlarm();
   }
+  claimTriage(batchId: string) {
+    claimTriage(this.db, clock, batchId);
+    return batchId;
+  }
+  async triage(batchId: string) {
+    const published = await runTriage(this.db, clock, this.gateway(), batchId);
+    for (const { memberId, id } of published) {
+      this.broadcastToScope(memberId, { type: "workflow.published", id });
+      if (
+        !this.online().includes(memberId) &&
+        shouldPush({ db: this.db, now: clock.now(), memberId, kind: "speak" })
+      )
+        this.ctx.waitUntil(notifyPublished(this.env, [memberId], id, "团子有新动态"));
+    }
+    await this.reconcileAlarm();
+  }
   private async reconcileAlarm() {
     const next = reconcileNextAlarmAt(this.db);
     if (next === null) await this.ctx.storage.deleteAlarm();
@@ -789,11 +869,13 @@ export class HouseholdDO extends DurableObject<Env> {
             .map((r) => r.id);
         }
         const workflow =
-          job.kind === "extract_debounce"
-            ? this.env.EXTRACT_MEMORY_WORKFLOW
-            : job.kind === "ticket_due"
-              ? this.env.DELEGATION_WORKFLOW
-              : this.env.DAILY_CAT_DIARY_WORKFLOW;
+          job.kind === "triage_debounce"
+            ? this.env.TRIAGE_WORKFLOW
+            : job.kind === "extract_debounce"
+              ? this.env.EXTRACT_MEMORY_WORKFLOW
+              : job.kind === "ticket_due"
+                ? this.env.DELEGATION_WORKFLOW
+                : this.env.DAILY_CAT_DIARY_WORKFLOW;
         if (job.kind === "daily_cat_diary")
           this.scheduleDaily(
             Math.max(Date.now(), Date.parse(data.diaryDate + "T21:00:00Z")),

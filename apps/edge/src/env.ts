@@ -13,6 +13,7 @@ export interface Env {
   DB: D1Database;
   HOUSEHOLDS: DurableObjectNamespace<HouseholdDO>;
   ASSETS?: R2Bucket;
+  TRIAGE_WORKFLOW: Workflow<JobParams>;
   EXTRACT_MEMORY_WORKFLOW: Workflow<JobParams>;
   DAILY_CAT_DIARY_WORKFLOW: Workflow<JobParams>;
   DELEGATION_WORKFLOW: Workflow<JobParams>;

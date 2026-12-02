@@ -193,6 +193,15 @@ const statements = [
     id TEXT PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL, markdown TEXT NOT NULL,
     created_at INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS agent_events(
+    id TEXT PRIMARY KEY, source TEXT NOT NULL, dedupe_key TEXT NOT NULL UNIQUE, member_id TEXT NOT NULL,
+    payload_json TEXT NOT NULL, status TEXT NOT NULL, batch_id TEXT, decision_json TEXT,
+    created_at INTEGER NOT NULL, processed_at INTEGER)`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_batch ON agent_events(status,batch_id)`,
+  `CREATE TABLE IF NOT EXISTS member_settings(member_id TEXT PRIMARY KEY, tz TEXT,
+    allow_proactive INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS attention_daily(member_id TEXT, day TEXT, speaks INTEGER NOT NULL DEFAULT 0,
+    pushes INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(member_id,day))`,
 ];
 export function applyHouseholdMigrations(db: SqlDriver) {
   db.transaction(() => {

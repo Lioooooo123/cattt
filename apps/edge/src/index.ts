@@ -11,6 +11,7 @@ import {
 } from "./auth/jwt";
 import { verifyAppleIdentityToken } from "./auth/apple";
 export { HouseholdDO } from "./do/household-do";
+export { TriageWorkflow } from "./workflows/triage";
 export { DelegationWorkflow } from "./workflows/delegation";
 export { ExtractMemoryWorkflow } from "./workflows/extract-memory";
 export { DailyCatDiaryWorkflow } from "./workflows/daily-cat-diary";

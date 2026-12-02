@@ -45,6 +45,7 @@ import UniformTypeIdentifiers
   @State private var conversation = ""
   @State private var code = ""
 
+  @State private var proactive: Bool?
   @State private var diaryDraft = ""
   @State private var diaryCatAllowed = true
 
@@ -1332,6 +1333,26 @@ import UniformTypeIdentifiers
               )
             }
           }
+        }
+
+        MacCard(padding: 18) {
+          VStack(alignment: .leading, spacing: 6) {
+            Toggle("允许团子主动找我", isOn: Binding(get: { proactive == true }, set: { value in
+              runAction("proactive") {
+                proactive = try await controller.session.api.setProactive(value).allowProactive
+              }
+            }))
+            .disabled(proactive == nil || isLoading("proactive"))
+            Text("关闭时，说好的约定、托付和团子的日记仍会保留。")
+              .font(MacTypo.sans(12.5)).foregroundStyle(MacPalette.ink3)
+          }
+        }
+        .task(id: controller.currentUserId) {
+          proactive = nil
+          do {
+            let value = try await controller.session.api.settings()
+            if !Task.isCancelled { proactive = value.allowProactive }
+          } catch { if !Task.isCancelled { showToast("主动联系设置读取失败", kind: .error) } }
         }
 
         // BYOK 模型配置

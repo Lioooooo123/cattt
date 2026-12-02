@@ -147,33 +147,44 @@ export default defineConfig({
                   "\n\n",
               );
             }
-            const deltas = body.messages[0]?.content.includes("按托付生成报告")
+            const deltas = body.messages[0]?.content.includes("研判伴侣动作")
               ? [
-                  JSON.stringify({
-                    content: "去公园",
-                    needsSupplement:
-                      !body.messages[1]?.content.includes("公园"),
-                  }),
+                  JSON.stringify(
+                    JSON.parse(last!).map((e: { eventId: string }) => ({
+                      ...e,
+                      decision: "speak",
+                      reason: "互动",
+                      draft: "来坐坐吗？",
+                    })),
+                  ),
                 ]
-              : body.messages[0]?.content.includes("短日记")
-                ? ["今天和大家一起看了薄荷。"]
-                : body.messages[0]?.content.includes("压缩画像")
-                  ? ["这位成员在赶上线"]
-                  : body.model === "fast"
-                    ? [
-                        JSON.stringify([
-                          {
-                            action: "ADD",
-                            kind: "episode",
-                            subject: null,
-                            predicate: "近况",
-                            quote: "赶上线",
-                            content: "赶上线",
-                            relay_policy: "no_relay",
-                          },
-                        ]),
-                      ]
-                    : ["喵", "你好"];
+              : body.messages[0]?.content.includes("按托付生成报告")
+                ? [
+                    JSON.stringify({
+                      content: "去公园",
+                      needsSupplement:
+                        !body.messages[1]?.content.includes("公园"),
+                    }),
+                  ]
+                : body.messages[0]?.content.includes("短日记")
+                  ? ["今天和大家一起看了薄荷。"]
+                  : body.messages[0]?.content.includes("压缩画像")
+                    ? ["这位成员在赶上线"]
+                    : body.model === "fast"
+                      ? [
+                          JSON.stringify([
+                            {
+                              action: "ADD",
+                              kind: "episode",
+                              subject: null,
+                              predicate: "近况",
+                              quote: "赶上线",
+                              content: "赶上线",
+                              relay_policy: "no_relay",
+                            },
+                          ]),
+                        ]
+                      : ["喵", "你好"];
             return new Response(
               new ReadableStream({
                 async start(controller) {

@@ -592,6 +592,14 @@ it("托付模型请求补充后按成员权限续跑", async () => {
 });
 it("离线群聊通知携带有效 ES256 签名，APNs 410 清理设备", async () => {
   const h = await home();
+  const offset = new Date().getUTCHours() - 12;
+  const noonZone =
+    offset === 0 ? "UTC" : "Etc/GMT" + (offset > 0 ? "+" : "") + offset;
+  await json(
+    api("settings", h.b.accessToken, undefined, "GET", {
+      "X-Timezone": noonZone,
+    }),
+  );
   await json(
     api(
       "devices/push-token",
@@ -1346,4 +1354,39 @@ it("DeepSeek 聊天用家庭密钥阅读本轮原文链接，退院清除缓存"
   expect(await cache()).toEqual([{ markdown: "山茶花" }]);
   await json(api("households/leave", h.a.accessToken, {}));
   expect(await cache()).toEqual([]);
+});
+
+it("伴侣动作经 Alarm 和 Fast 研判发布到接收者单聊，重放不重复", async () => {
+  const h = await home();
+  const act = () => json(api("yard/action", h.a.accessToken, { type: "pet" }));
+  const rows = (sql: string) =>
+    runInDurableObject(h.stub, (_, s) => s.storage.sql.exec(sql).toArray());
+  await act();
+  expect(await rows("SELECT id FROM scheduled_jobs WHERE id='triage'")).toEqual(
+    [],
+  );
+  await json(
+    api("settings", h.b.accessToken, { allowProactive: true }, "PUT", {
+      "X-Timezone": "Europe/Paris",
+    }),
+  );
+  expect(
+    await rows("SELECT tz FROM member_settings WHERE allow_proactive=1"),
+  ).toEqual([{ tz: "Europe/Paris" }]);
+  await json(api("byok", h.a.accessToken, config, "PUT"));
+  await act();
+  await rows("UPDATE scheduled_jobs SET run_at=1 WHERE id='triage'");
+  await runDurableObjectAlarm(h.stub);
+  const messages = () =>
+    rows(
+      "SELECT owner_member_id,content FROM messages JOIN conversations ON conversations.id=messages.conversation_id WHERE sender_kind='cat'",
+    );
+  await expect
+    .poll(messages, { timeout: 10000 })
+    .toEqual([{ owner_member_id: h.b.userId, content: "来坐坐吗？" }]);
+  const [event] = await rows(
+    "SELECT batch_id FROM agent_events WHERE status='done'",
+  );
+  await h.stub.triage(String(event!.batch_id));
+  expect(await messages()).toHaveLength(1);
 });

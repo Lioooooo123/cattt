@@ -21,6 +21,11 @@ export default defineConfig({
         worker,
         exportName: "HouseholdDO",
       }),
+      TRIAGE_WORKFLOW: bindings.workflow({
+        name: `cattt-triage${suffix}`,
+        worker,
+        exportName: "TriageWorkflow",
+      }),
       EXTRACT_MEMORY_WORKFLOW: bindings.workflow({
         name: `cattt-extract-memory${suffix}`,
         worker,
@@ -41,6 +46,7 @@ export default defineConfig({
       HouseholdDO: exports.durableObject({
         storage: "sqlite",
       }),
+      TriageWorkflow: exports.workflow({ name: `cattt-triage${suffix}` }),
       ExtractMemoryWorkflow: exports.workflow({
         name: `cattt-extract-memory${suffix}`,
       }),

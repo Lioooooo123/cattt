@@ -13,6 +13,7 @@ struct Transport {
     var url = baseURL.appending(path: "api/" + path)
     if !query.isEmpty { url.append(queryItems: query) }
     var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+    request.setValue(TimeZone.current.identifier, forHTTPHeaderField: "X-Timezone")
     request.httpMethod = method
     if let token { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
     if let body {
@@ -24,6 +25,7 @@ struct Transport {
   func rawRequest(_ method: String, _ path: String) -> URLRequest {
     var request = URLRequest(
       url: baseURL.appending(path: path), cachePolicy: .reloadIgnoringLocalCacheData)
+    request.setValue(TimeZone.current.identifier, forHTTPHeaderField: "X-Timezone")
     request.httpMethod = method
     return request
   }

@@ -61,6 +61,7 @@ final class NetworkTests: XCTestCase {
     _ method: String, _ path: String, _ reply: String, body: Row? = nil, authorized: Bool = true
   ) {
     MockHTTP.route = { request in
+      XCTAssertEqual(request.value(forHTTPHeaderField: "X-Timezone"), TimeZone.current.identifier)
       XCTAssertEqual(request.httpMethod, method)
       XCTAssertEqual(request.url?.absoluteString, "https://cat.invalid/api/" + path)
       XCTAssertEqual(
@@ -73,6 +74,12 @@ final class NetworkTests: XCTestCase {
     }
   }
   func testRoutes() async throws {
+    expect("GET", "settings", #"{"allowProactive":false}"#)
+    let initial = try await api.settings()
+    XCTAssertFalse(initial.allowProactive)
+    expect("PUT", "settings", #"{"allowProactive":true}"#, body: ["allowProactive": .bool(true)])
+    let changed = try await api.setProactive(true)
+    XCTAssertTrue(changed.allowProactive)
     let ok = #"{"ok":true}"#
     let household = #"{"householdId":"h"}"#
     expect(

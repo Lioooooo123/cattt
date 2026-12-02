@@ -26,6 +26,11 @@ binding = "EXTRACT_MEMORY_WORKFLOW"
 class_name = "ExtractMemoryWorkflow"
 
 [[workflows]]
+name = "cattt-triage"
+binding = "TRIAGE_WORKFLOW"
+class_name = "TriageWorkflow"
+
+[[workflows]]
 name = "cattt-delegation"
 binding = "DELEGATION_WORKFLOW"
 class_name = "DelegationWorkflow"

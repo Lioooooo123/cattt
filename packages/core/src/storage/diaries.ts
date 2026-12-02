@@ -4,6 +4,7 @@ import { DomainError, type Memory } from "../types";
 import { assertViewer } from "../context/visibility";
 import { retire } from "../memory/pipeline";
 import { appendEvent } from "../sync";
+import { recordForPartner } from "../household/triage";
 export function saveDiary(
   db: SqlDriver,
   clock: Clock,
@@ -74,6 +75,13 @@ export function saveDiary(
     );
     if (authorized) {
       const source = { type: "diary", id, rev: authorized.rev };
+      recordForPartner(
+        db,
+        clock,
+        owner,
+        `diary:${id}:rev:${source.rev}`,
+        source,
+      );
       db.exec(
         "INSERT OR IGNORE INTO scheduled_jobs VALUES(?,'extract_debounce',?,?,'pending',?,?)",
         [

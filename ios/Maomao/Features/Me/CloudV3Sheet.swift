@@ -23,7 +23,48 @@ struct CloudV3Sheet: View {
     @State private var byokFast = ""
     @State private var showByokEditor = false
     @State private var confirmDiscardLogout = false
+    @State private var proactive: Bool?
+    @State private var savingProactive = false
     @State private var copiedInvite = false
+
+    private var proactiveSection: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            ListContainer {
+                Button {
+                    guard let current = proactive, let bridge = store.cloudV3 else { return }
+                    savingProactive = true
+                    Task {
+                        defer { savingProactive = false }
+                        do {
+                            let value = try await bridge.session.api.setProactive(!current)
+                            if store.cloudV3 === bridge { proactive = value.allowProactive }
+                        } catch { store.backendStatus = "主动联系设置保存失败" }
+                    }
+                } label: {
+                    HStack {
+                        Text("允许团子主动找我").font(Typo.sans(14.5))
+                        Spacer()
+                        ShareToggle(isOn: proactive == true)
+                    }
+                    .padding(.horizontal, 15).padding(.vertical, 14)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(proactive == nil || savingProactive)
+                .accessibilityValue(proactive == true ? "已允许" : "未允许")
+            }
+            Text("关闭时，说好的约定、托付和团子的日记仍会保留。")
+                .font(Typo.sans(12)).foregroundStyle(Palette.ink4)
+        }
+        .task(id: store.cloudV3?.session.currentUserId) {
+            proactive = nil
+            guard let bridge = store.cloudV3 else { return }
+            do {
+                let value = try await bridge.session.api.settings()
+                if !Task.isCancelled { proactive = value.allowProactive }
+            } catch { if !Task.isCancelled { store.backendStatus = "主动联系设置读取失败" } }
+        }
+    }
 
     private enum LoginTab: String, CaseIterable {
         case email = "邮箱登录"
@@ -54,6 +95,7 @@ struct CloudV3Sheet: View {
                         householdSetupSection
                     } else {
                         householdReadySection
+                        proactiveSection
                         byokSection
                     }
 

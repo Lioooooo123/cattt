@@ -1,7 +1,12 @@
 import type { SqlDriver } from "./driver";
 export type ScheduledJob = {
   id: string;
-  kind: "ticket_due" | "daily_cat_diary" | "memory_expire" | "extract_debounce";
+  kind:
+    | "ticket_due"
+    | "daily_cat_diary"
+    | "memory_expire"
+    | "extract_debounce"
+    | "triage_debounce";
   run_at: number;
   payload_json: string;
   status: "pending" | "dispatched" | "done" | "cancelled";

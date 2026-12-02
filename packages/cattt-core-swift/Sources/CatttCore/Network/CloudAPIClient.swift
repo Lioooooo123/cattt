@@ -16,6 +16,8 @@ public enum YardAction {
   }
 }
 
+public struct MemberSettings: Decodable { public let allowProactive: Bool }
+
 public struct CloudAPIClient {
   public let auth: AuthClient
   public init(auth: AuthClient) { self.auth = auth }
@@ -26,6 +28,7 @@ public struct CloudAPIClient {
     let transport = auth.transport
     let prior = try await auth.current()
     var request = try transport.request(method, path, body, query: query, token: prior.accessToken)
+    if path == "yard/action" { request.setValue(UUID().uuidString, forHTTPHeaderField: "Idempotency-Key") }
     do {
       return try await transport.send(request)
     } catch let e as HTTPFailure {
@@ -108,6 +111,10 @@ public struct CloudAPIClient {
   }
   public func cancelTicket(_ id: String) async throws -> OK {
     try await call("POST", "tickets/\(component(id))/cancel")
+  }
+  public func settings() async throws -> MemberSettings { try await call("GET", "settings") }
+  public func setProactive(_ enabled: Bool) async throws -> MemberSettings {
+    try await call("PUT", "settings", ["allowProactive": .bool(enabled)])
   }
   public func byok() async throws -> ByokView? { try await call("GET", "byok") }
   public func configure(

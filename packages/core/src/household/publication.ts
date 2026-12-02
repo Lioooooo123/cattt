@@ -263,3 +263,33 @@ export function workflowSnapshot(
     }),
   };
 }
+
+export function publishProactive(
+  db: SqlDriver,
+  clock: Clock,
+  memberId: string,
+  target: string,
+  content: string,
+) {
+  const view: View = { scope: "dm", viewerMemberId: memberId };
+  const ticket = {
+    creator_member_id: memberId,
+    target_conversation_id: target,
+    status: "running",
+    kind: "speak",
+    spec_json: "{}",
+    source_refs_json: "[]",
+  };
+  if (!publicationAllowed(db, ticket, view, clock.now(), { content }, 0))
+    return null;
+  return insertMessage(
+    db,
+    clock,
+    { id: target, owner_member_id: memberId },
+    null,
+    content,
+    "done",
+    null,
+    null,
+  ).id;
+}

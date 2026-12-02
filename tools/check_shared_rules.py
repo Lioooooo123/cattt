@@ -113,7 +113,7 @@ def behavior_rows():
 
     ts_src = os.path.join(tmp, 'dump.mjs')
     datasets = []
-    for name, path in [('旧后端', 'server/src/runtime/behavior.ts'), ('新宿主', 'host/src/world/behavior.ts'), ('云端核心', 'packages/core/src/world/behavior.ts')]:
+    for name, path in [('云端核心', 'packages/core/src/world/behavior.ts')]:
         with open(ts_src, 'w', encoding='utf-8') as f:
             f.write(TS_DUMP % os.path.join(ROOT, path))
         try:
@@ -129,7 +129,7 @@ def check_behavior():
     ios_rows, datasets = behavior_rows()
     for name, rows in datasets:
         compare_behavior(ios_rows, rows, name)
-    return f"{len(ios_rows)} 组行为参数在 iOS、旧后端、新宿主和云端核心完全一致"
+    return f"{len(ios_rows)} 组行为参数在 iOS 与云端核心完全一致"
 
 
 def compare_behavior(ios_rows, server_rows, name):
@@ -173,7 +173,7 @@ def check_keyframes():
     return f"{len(ios_frames)} 个氛围关键帧在 iOS 与网页一致"
 
 
-WORLD_PROTOCOLS = ('server/src/world/protocol.ts', 'host/src/world/protocol.ts')
+CORE_YARD = 'packages/core/src/world/yard.ts'
 
 
 # ---------- 3. 地点顺序 ----------
@@ -183,29 +183,27 @@ def check_destinations():
     ids = [d['id'] for d in scene['destinations']]
     names = [d['name'] for d in scene['destinations']]
 
-    for path in (*WORLD_PROTOCOLS, 'packages/core/src/world/yard.ts'):
-        protocol = read(path)
-        protocol_ids = re.findall(r"""['"]([a-z]+)['"]""", re.search(r'destinationIds = \[(.*?)\]', protocol, re.S).group(1))
-        if protocol_ids != ids:
-            fail('地点表与 scene.json 不一致', [f'scene.json {ids}', f'{path} {protocol_ids}'])
+    protocol = read(CORE_YARD)
+    protocol_ids = re.findall(r"""['"]([a-z]+)['"]""", re.search(r'destinationIds = \[(.*?)\]', protocol, re.S).group(1))
+    if protocol_ids != ids:
+        fail('地点表与 scene.json 不一致', [f'scene.json {ids}', f'{CORE_YARD} {protocol_ids}'])
 
     location = read('ios/Maomao/Model/Location.swift')
     ios_names = re.findall(r'id: \.\w+,\s*name: "([^"]+)"', location)
     if ios_names != names:
         fail('地点表 · iOS Location.all 与 scene.json 顺序或名字不一致（模拟器按数组下标取地点）',
              [f'scene.json {names}', f'Location.all {ios_names}'])
-    return f"{len(ids)} 个地点的 id 与名称顺序在 scene.json、旧后端、新宿主、云端核心、iOS 一致"
+    return f"{len(ids)} 个地点的 id 与名称顺序在 scene.json、云端核心、iOS 一致"
 
 
 # ---------- 4. 场景版本 ----------
 
 def check_scene_version():
     version = json.load(open(SCENE, encoding='utf-8'))['version']
-    for path in WORLD_PROTOCOLS:
-        literal = int(re.search(r'sceneVersion: z\.literal\((\d+)\)', read(path)).group(1))
-        if literal != version:
-            fail('场景版本不一致', [f'scene.json version = {version}', f'{path} sceneVersion = {literal}'])
-    return f"场景版本 {version} 在 scene.json、旧后端和新宿主一致"
+    match = re.search(r'sceneVersion\s*=\s*(\d+)', read(CORE_YARD))
+    if not match or int(match.group(1)) != version:
+        fail('场景版本不一致', [f'scene.json version = {version}', f'{CORE_YARD} sceneVersion = {match.group(1) if match else None}'])
+    return f"场景版本 {version} 在 scene.json 与云端核心一致"
 
 
 # ---------- 5. 生成物与源同步 ----------

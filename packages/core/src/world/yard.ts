@@ -1,4 +1,5 @@
 import type { BehaviorParams } from "./behavior";
+export const sceneVersion = 4;
 export const destinationIds = [
   "house",
   "tree",

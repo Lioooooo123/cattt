@@ -9,6 +9,7 @@
 ## 硬规矩
 
 - 方案只在用户要求时写（`docs/方案/`）；平时直接改代码、跑验证，不必每次都先出 spec。
+- 后端以云端 Actor + 无向量记忆架构为准线（`packages/core/`、`apps/edge/`、`packages/cattt-core-swift/`）；旧版 R9.8 双 Mac 局域网宿主与 PG 后端已退役归档至 tag `archive/r9.8-local-host`（[决策](docs/决策/2026-12-02-云端Actor架构与无向量记忆重构.md)）。
 - 世界层以 3D 为准线（`web/` 的院子与 3D 团子、`assets/yard-3d/`、`assets/tuanzi-3d/`）；Swift 2D 世界层与逐帧素材已冻结，只修阻断性 bug，不加功能、不出新帧（[决策](docs/决策/2026-09-27-3D为准线.md)）。
 - 只在用户要求时提交、推送；删除和其它不好撤回的动作先确认。
 - 你的会话记忆、用户的个人笔记都不是真相源。有价值的结论写进仓库，登记到文档索引。
@@ -21,14 +22,17 @@
 ## 常用命令
 
 ```bash
-# 本机能跑的全部检查（仓库内容 + 跨端规则 + iOS 世界层 + 网页 + 后端类型检查）
+# 本机能跑的全部检查（仓库内容 + 跨端规则 + iOS 逻辑 + 网页 + core + edge workerd + Swift）
 sh tools/check_all.sh
-# 模拟器构建
-xcodebuild -project ios/Maomao.xcodeproj -scheme Maomao -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -derivedDataPath /tmp/maomao-build build
-# 后端集成测试（要本机 PG）
-cd server && pnpm test
-# 自有评测（Bun 宿主，离线套件；真实模型与对比见 host/eval/README.md）
-(cd host && bun run eval run --suite all --mode scripted)
+# 云端核心单测与红线 Eval（Bun 离线套件；真实模型见 apps/edge/README.md）
+(cd packages/core && bun run typecheck && bun test && bun run eval)
+# Cloudflare 边缘集成测试（本地真实 workerd）
+pnpm --dir apps/edge typecheck && pnpm --dir apps/edge test
+# 跨端共享 Swift 核心与 macOS 轻客户端测试
+swift test --package-path packages/cattt-core-swift
+swift test --package-path desktop/macos
+# iOS 模拟器构建
+xcodebuild -project ios/Maomao.xcodeproj -scheme Maomao -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO -derivedDataPath /tmp/maomao-build build
 # 提交前检查（钩子会自动跑；每台机器先设一次 git config core.hooksPath .githooks）
 python3 tools/repo_check.py
 ```

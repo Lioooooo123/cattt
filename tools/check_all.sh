@@ -1,8 +1,6 @@
 #!/bin/sh
 # 本机能跑的全部检查，一把跑完。CI 用同一批命令（.github/workflows/checks.yml）。
 # 用法（仓库根目录）：sh tools/check_all.sh
-#
-# 后端集成测试要本机 PG/Redis，不在这里跑：cd server && pnpm test
 set -e
 cd "$(dirname "$0")/.."
 
@@ -26,18 +24,30 @@ echo '· 网页：类型检查与测试'
 pnpm --dir web typecheck
 pnpm --dir web test:app
 
-echo '· 后端：类型检查'
-pnpm --dir server typecheck
-
-echo '· 新宿主：安装、类型检查与存储测试'
+echo '· 云端核心引擎：安装、类型检查、测试与 Eval 门禁'
 (
-  cd host
+  cd packages/core
   bun install --frozen-lockfile
   bun run typecheck
   bun test
+  bun run eval
 )
 
-echo '全部通过。'
+echo '· Cloudflare 边缘服务：安装、类型检查与 workerd 集成测试'
+(
+  cd apps/edge
+  pnpm install --no-frozen-lockfile
+  pnpm run typecheck
+  pnpm test
+)
 
+echo '· 跨端共享 Swift 核心与 macOS 轻客户端测试'
+swift test --package-path packages/cattt-core-swift
+swift build --package-path desktop/macos --product CatttCloudApp
+swift test --package-path desktop/macos
+
+echo '· iOS 身份与离线提醒逻辑检查'
 sh tools/check_identity_logic.sh
 sh tools/check_followup_notifications.sh
+
+echo '全部通过。'

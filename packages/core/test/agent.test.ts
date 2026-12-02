@@ -498,3 +498,23 @@ test("发给模型的 tools 去掉 $schema；上游错误记录状态与脱敏�
   expect(line).toContain("bad request");
   expect(line).not.toContain("sk-secret-123");
 });
+
+test("上游超大错误体只读开头", async () => {
+  let pulled = 0;
+  const huge = new ReadableStream<Uint8Array>({
+    pull(c) {
+      pulled++;
+      if (pulled > 1000) return c.close();
+      c.enqueue(new TextEncoder().encode("x".repeat(1024)));
+    },
+  });
+  const original = console.error;
+  console.error = () => {};
+  try {
+    const client = createClient({ key: "k", baseUrl: "https://example.org", model: "m", fetcher: async () => new Response(huge, { status: 500 }) });
+    await expect(client([], new AbortController().signal, () => {})).rejects.toThrow();
+  } finally {
+    console.error = original;
+  }
+  expect(pulled).toBeLessThan(10);
+});

@@ -15,7 +15,7 @@ import {
   markTicketWaitingInput,
   dispatchTicket,
   workflowSnapshot,
-  createClient,
+  createModelGateway,
   providerPresets,
   usageSummary,
   ticketDefinitions,
@@ -27,8 +27,6 @@ import {
   configureByok,
   getByokPublicView,
   getByokSecretRecord,
-  withApiKey,
-  meteredClient,
   systemClock,
   type Model,
   advanceYardIntent,
@@ -290,20 +288,7 @@ export class HouseholdDO extends DurableObject<Env> {
         })
         .parse({ ...providerPresets[b.provider], ...b });
       if (b.verify) {
-        await createClient({
-          ...config,
-          key: b.key,
-          model: config.fast,
-          maxOutputTokens: 8,
-          probe: true,
-          fetcher: this.env.MODEL_TRANSPORT?.fetch.bind(
-            this.env.MODEL_TRANSPORT,
-          ),
-        })(
-          [{ role: "user", content: "回复好" }],
-          new AbortController().signal,
-          () => {},
-        );
+        await this.gateway().probe({ ...config, provider: b.provider, key: b.key });
       }
       const result = await configureByok(
         this.db,
@@ -542,29 +527,19 @@ export class HouseholdDO extends DurableObject<Env> {
     this.presence();
     await this.reconcileAlarm();
   }
+  private gateway() {
+    return createModelGateway({
+      db: this.db, clock, kek: this.kek(),
+      fetcher: this.env.MODEL_TRANSPORT?.fetch.bind(this.env.MODEL_TRANSPORT),
+    });
+  }
   private model(category: Category): Model {
-    return async (messages, signal, delta) => {
-      const record = getByokSecretRecord(this.db);
-      if (!record) throw new DomainError("byok_unauthorized");
-      return withApiKey(this.kek(), record, (key) =>
-        meteredClient(this.db, clock, category, {
-          key,
-          model:
-            category === "chat" || category === "delegation"
-              ? record.smart_model
-              : record.fast_model,
-          baseUrl: record.base_url,
-          tools:
-            category === "chat"
-              ? [...archaeologyDefinitions, ...ticketDefinitions]
-              : undefined,
-          maxOutputTokens: 2048,
-          fetcher: this.env.MODEL_TRANSPORT
-            ? (url, init) => this.env.MODEL_TRANSPORT!.fetch(url, init)
-            : undefined,
-        })(messages, signal, delta),
-      );
-    };
+    return this.gateway().model({
+      purpose: category,
+      slot: category === "chat" || category === "delegation" ? "smart" : "fast",
+      thinking: "off",
+      maxOutputTokens: 2048,
+    });
   }
   private async drive(turn: string, id: string) {
     if (this.streams.has(turn)) return;
@@ -576,8 +551,8 @@ export class HouseholdDO extends DurableObject<Env> {
     const owner = this.owner(id),
       run: { error?: string } = {};
     this.streams.set(turn, { draft: row.content, owner, run });
-    const model = this.model("chat");
     try {
+      const model = this.model("chat");
       await this.service.driveTurn(
         turn,
         async (...args) => {
@@ -594,6 +569,7 @@ export class HouseholdDO extends DurableObject<Env> {
           this.broadcastToScope(owner, event);
         },
         () => this.reconcileAlarm(),
+        [...archaeologyDefinitions, ...ticketDefinitions],
       );
     } catch {
       // runTurn calls finish before rethrowing. Context assembly can also fail
@@ -693,8 +669,7 @@ export class HouseholdDO extends DurableObject<Env> {
         },
         { role: "user", content: JSON.stringify({ ...context, supplement }) },
       ],
-      new AbortController().signal,
-      () => {},
+      { signal: new AbortController().signal, delta: () => {} },
     );
     if (diaryDate) return { content: result.text, diaryDate };
     return z
@@ -731,8 +706,7 @@ export class HouseholdDO extends DurableObject<Env> {
                   },
                   { role: "user", content },
                 ],
-                new AbortController().signal,
-                () => {},
+                { signal: new AbortController().signal, delta: () => {} },
               )
             ).text
         : undefined,
@@ -761,8 +735,7 @@ export class HouseholdDO extends DurableObject<Env> {
         },
         { role: "user", content: source.content },
       ],
-      new AbortController().signal,
-      () => {},
+      { signal: new AbortController().signal, delta: () => {} },
     );
     this.db.transaction(() => {
       if (

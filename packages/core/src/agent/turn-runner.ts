@@ -5,6 +5,7 @@ export type Tool = { schema: z.ZodType; execute: (args: unknown) => unknown };
 export async function runTurn(input: {
   model: Model;
   messages: ChatMessage[];
+  definitions?: unknown[];
   tools: ReadonlyMap<string, Tool>;
   signal: AbortSignal;
   clock: Clock;
@@ -31,15 +32,19 @@ export async function runTurn(input: {
   try {
     for (let round = 0; round < 5; round++) {
       input.signal.throwIfAborted();
-      const reply = await input.model(history, input.signal, (text) => {
-        input.signal.throwIfAborted();
-        const offset = content.length;
-        content += text;
-        input.delta(text, offset);
-        bytes += encoder.encode(text).length;
-        const remaining = 800 - (input.clock.now() - last);
-        if (bytes >= 200 || remaining <= 0) flush();
-        else timer ??= setTimeout(flush, remaining);
+      const reply = await input.model(history, {
+        signal: input.signal,
+        tools: input.definitions,
+        delta(text) {
+          input.signal.throwIfAborted();
+          const offset = content.length;
+          content += text;
+          input.delta(text, offset);
+          bytes += encoder.encode(text).length;
+          const remaining = 800 - (input.clock.now() - last);
+          if (bytes >= 200 || remaining <= 0) flush();
+          else timer ??= setTimeout(flush, remaining);
+        },
       });
       input.signal.throwIfAborted();
       if (!reply.calls.length) {
@@ -73,6 +78,7 @@ export async function runTurn(input: {
         role: "assistant",
         content: reply.text,
         tool_calls: reply.calls,
+        reasoning_content: reply.reasoning,
       });
       for (const { call, tool, args } of batch) {
         input.signal.throwIfAborted();

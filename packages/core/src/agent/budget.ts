@@ -64,11 +64,11 @@ export function meteredClient(
   category: Category,
   config: ClientConfig & { maxOutputTokens: number },
 ): Model {
-  return async (messages, signal, delta) => {
-    signal.throwIfAborted();
+  return async (messages, options) => {
+    options.signal.throwIfAborted();
     // 以请求 UTF-8 字节数保守预留输入，输出上限随同请求提交给模型。
     const inputBytes = new TextEncoder().encode(
-      JSON.stringify({ messages, tools: config.tools }),
+      JSON.stringify({ messages, tools: options.tools }),
     ).length;
     const held = reserveBudget(
       db,
@@ -81,9 +81,9 @@ export function meteredClient(
     return createClient({
       ...config,
       onUsage: (u) => {
-        settleBudget(db, held.id, u.prompt_tokens, u.completion_tokens);
+        settleBudget(db, held.id, u.prompt, u.completion);
         config.onUsage?.(u);
       },
-    })(messages, signal, delta);
+    })(messages, options);
   };
 }

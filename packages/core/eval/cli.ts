@@ -1,4 +1,5 @@
 import { cases, scenario } from "./suite";
+import { providers } from "../src/llm/providers";
 import { createClient } from "../src/agent/llm-client";
 import { ContextAssembler } from "../src/context/assembler";
 import { applyExtraction } from "../src/memory/pipeline";
@@ -21,14 +22,16 @@ async function live() {
       catAllowed: false,
     });
     const message = h.send("A", group, "live", text);
+    const provider = Object.values(providers).find(
+      ({ defaults }) => defaults.baseUrl === baseUrl.replace(/\/$/, ""),
+    )?.id ?? "custom";
     const ask = (model: string, system: string, content: string) =>
-      createClient({ model, key, baseUrl, maxOutputTokens: 512 })(
+      createClient({ provider, model, key, baseUrl, maxOutputTokens: 512 })(
         [
           { role: "system", content: system },
           { role: "user", content },
         ],
-        new AbortController().signal,
-        () => {},
+        { signal: new AbortController().signal, delta: () => {} },
       );
     const result = await ask(
       fast,

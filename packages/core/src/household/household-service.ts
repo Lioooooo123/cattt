@@ -198,6 +198,7 @@ export class HouseholdService {
       offset: number;
     }) => void,
     afterTicket?: () => Promise<void>,
+    definitions?: unknown[],
   ) {
     let next: string | null = initial;
     while (next) {
@@ -267,6 +268,7 @@ export class HouseholdService {
       try {
         await runTurn({
           model,
+          definitions,
           messages: [
             { role: "system", content: ctx.prompt },
             ...recentMessages,

@@ -907,6 +907,8 @@ import UniformTypeIdentifiers
     Binding(
       get: { selectedWeather },
       set: { w in
+        // 上一次切换还在路上时 runAction 会直接丢弃新请求，此时不能先改显示值。
+        guard !isLoading("weather"), w != selectedWeather else { return }
         let previous = selectedWeather
         selectedWeather = w
         runAction("weather") {

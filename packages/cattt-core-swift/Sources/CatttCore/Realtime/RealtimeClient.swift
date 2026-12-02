@@ -1,7 +1,9 @@
 import Foundation
 
 public struct TurnStreamAccumulator {
-  public struct Turn { public var content = "", status = "streaming", error: CloudError? }
+  public struct Turn {
+    public var content = "", status = "streaming", error: CloudError?, conversationId: String?
+  }
   public private(set) var turns: [String: Turn] = [:]
   public private(set) var members: [PresenceMember] = []
   public private(set) var yard: YardIntent?
@@ -14,13 +16,14 @@ public struct TurnStreamAccumulator {
     case "workflow.published": published = event.id
     default:
       guard let id = event.turnId else { return }
-      var turn = turns[id] ?? Turn()
+      var turn = turns[id] ?? Turn(conversationId: event.conversationId)
+      if let conv = event.conversationId { turn.conversationId = conv }
       switch event.type {
       case "turn.snapshot":
         guard let content = event.content, content.utf16.count == event.offset else {
           throw CloudError.invalid
         }
-        turn = Turn(content: content)
+        turn = Turn(content: content, conversationId: event.conversationId ?? turn.conversationId)
       case "turn.delta":
         guard let offset = event.offset, let delta = event.delta, offset >= 0,
           offset <= turn.content.utf16.count
@@ -94,8 +97,12 @@ public actor RealtimeClient {
               delay = 1
             }
           } catch {
-            if (ws.response as? HTTPURLResponse)?.statusCode == 401 {
+            let status = (ws.response as? HTTPURLResponse)?.statusCode
+            if status == 401 {
               _ = try await api.auth.refresh(rejected: token)
+            } else if status == 403 {
+              // User has no active household yet; stop reconnecting until open/connect is invoked again.
+              break
             }
             throw error
           }

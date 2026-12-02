@@ -18,13 +18,26 @@ struct Transport {
     }
     return request
   }
+  func rawRequest(_ method: String, _ path: String) -> URLRequest {
+    var request = URLRequest(
+      url: baseURL.appending(path: path), cachePolicy: .reloadIgnoringLocalCacheData)
+    request.httpMethod = method
+    return request
+  }
   func send<T: Decodable>(_ request: URLRequest) async throws -> T {
     let (data, response) = try await session.data(for: request)
     guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
     guard (200..<300).contains(http.statusCode) else {
       let code = (try? JSONDecoder().decode([String: CloudError].self, from: data))?["error"]
-      throw HTTPFailure(
-        status: http.statusCode, code: code ?? (http.statusCode == 401 ? .unauthorized : .server))
+      let fallback: CloudError =
+        switch http.statusCode {
+        case 401: .unauthorized
+        case 403: .forbidden
+        case 409: .conflict
+        case 503: .unavailable
+        default: .server
+        }
+      throw HTTPFailure(status: http.statusCode, code: code ?? fallback)
     }
     return try JSONDecoder().decode(T.self, from: data)
   }

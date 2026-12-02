@@ -1223,3 +1223,80 @@ it("Apple JWKS 冷启动并发可重试、故障保留旧键至24h停用上限�
     resetAppleJwksCache(transport);
   }
 });
+
+it("日记旧撤回重放发生在另一端重新授权之后时返回服务端最新权限且不覆写", async () => {
+  const member = await user();
+  expect((await api("households", member.accessToken, {})).status).toBe(201);
+  const created = await (
+    await api(
+      "diaries",
+      member.accessToken,
+      {
+        date: "2026-12-02",
+        content: "跨设备权限日记",
+        catAllowed: true,
+        clientOpId: "op-create-1",
+      },
+      "PUT",
+    )
+  ).json<{ id: string; diary?: { id: string; cat_allowed: number } }>();
+  expect(created.diary?.cat_allowed).toBe(1);
+
+  // Device A revokes permission (response dropped on A), then Device B re-authorizes.
+  const revoked = await (
+    await api(
+      "diaries",
+      member.accessToken,
+      {
+        id: created.id,
+        date: "2026-12-02",
+        content: "跨设备权限日记",
+        catAllowed: false,
+        clientOpId: "op-revoke-a",
+      },
+      "PUT",
+    )
+  ).json<{ id: string; diary?: { id: string; cat_allowed: number } }>();
+  expect(revoked.id).toBe(created.id);
+  expect(revoked.diary?.cat_allowed).toBe(0);
+
+  const reauth = await (
+    await api(
+      "diaries",
+      member.accessToken,
+      {
+        id: created.id,
+        date: "2026-12-02",
+        content: "跨设备权限日记",
+        catAllowed: true,
+        clientOpId: "op-reauth-b",
+      },
+      "PUT",
+    )
+  ).json<{ id: string; diary?: { id: string; cat_allowed: number } }>();
+  expect(reauth.diary?.cat_allowed).toBe(1);
+
+  // Device A replays the old revoke op -> MUST return latest authoritative diary (`cat_allowed=1`)
+  const replayed = await (
+    await api(
+      "diaries",
+      member.accessToken,
+      {
+        id: created.id,
+        date: "2026-12-02",
+        content: "跨设备权限日记",
+        catAllowed: false,
+        clientOpId: "op-revoke-a",
+      },
+      "PUT",
+    )
+  ).json<{ id: string; diary?: { id: string; cat_allowed: number } }>();
+  expect(replayed.id).toBe(created.id);
+  expect(replayed.diary?.cat_allowed).toBe(1);
+
+  const boot = await (await api("bootstrap", member.accessToken)).json<{
+    diaries: Array<{ id: string; cat_allowed: number }>;
+  }>();
+  expect(boot.diaries).toHaveLength(1);
+  expect(boot.diaries[0]?.cat_allowed).toBe(1);
+});

@@ -1,4 +1,5 @@
 #if DEBUG
+import CatttCore
 import SwiftUI
 
 /// 调试入口。**只进 DEBUG 构建**，Release 里整个文件是空的。
@@ -80,6 +81,17 @@ struct DebugPanel: View {
     var onDismiss: () -> Void = {}
     var onProbe: () -> Void = {}
     var onComposition: () -> Void = {}
+    @State private var cloudURLText = ""
+    @State private var devEmail = "a@local.test"
+    @State private var devNickname = "成员A"
+    @State private var inviteInput = ""
+    @State private var byokProvider: ByokProviderPreset = .deepseek
+    @State private var byokKey = ""
+    @State private var byokBaseURL = ""
+    @State private var byokSmart = ""
+    @State private var byokFast = ""
+    @State private var confirmCloudV3DiscardLogout = false
+    @State private var confirmClearLegacyDrafts = false
 
     var body: some View {
         ScrollView {
@@ -87,7 +99,7 @@ struct DebugPanel: View {
                 Button("3D 构图预览", action: onComposition)
                     .font(Typo.sans(12))
                 HStack(spacing: 0) {
-                    Text(store.backend.isRemote ? "DEBUG · 本机后端" : "DEBUG · MOCK")
+                    Text(debugHeaderLabel)
                         .font(Typo.mono(10))
                         .tracking(track(0.14, 10))
                         .foregroundStyle(Palette.ink4)
@@ -101,8 +113,123 @@ struct DebugPanel: View {
 
                 group("后端") {
                     toggle("本地模拟，不连后端", isOn: store.backend.mode == .mock) { store.setBackendMode(.mock) }
-                    toggle("本机后端 localhost:8787", isOn: store.backend.mode == .local) { store.setBackendMode(.local) }
-                    if store.backend.isRemote {
+                    toggle("云端小院 (Cloud V3)", isOn: store.backend.mode == .cloudV3) { store.setBackendMode(.cloudV3) }
+                    toggle("旧版本地调试", isOn: store.backend.mode == .local) { store.setBackendMode(.local) }
+                    if store.backend.mode == .cloudV3 {
+                        debugField("云端地址 (如 http://127.0.0.1:8787)", text: $cloudURLText)
+                            .onAppear {
+                                if cloudURLText.isEmpty { cloudURLText = store.backend.baseURL.absoluteString }
+                            }
+                            .onSubmit { applyCloudURL() }
+                        action("保存地址并测连通") {
+                            applyCloudURL()
+                            store.probeCloudV3Health()
+                        }
+                        if !store.cloudV3SignedIn {
+                            debugField("开发邮箱 (本地 cf dev)", text: $devEmail)
+                            debugField("昵称", text: $devNickname)
+                            action("开发邮箱登录") {
+                                applyCloudURL()
+                                store.loginCloudV3(.email(devEmail), nickname: devNickname)
+                            }
+                        } else {
+                            if store.cloudV3Conversations.isEmpty {
+                                action("创建小院") { store.createCloudV3Household() }
+                                debugField("6 位邀请码", text: $inviteInput)
+                                action("加入小院") { store.joinCloudV3Household(code: inviteInput) }
+                            } else {
+                                ForEach(store.cloudV3Conversations, id: \.id) { room in
+                                    toggle("会话 · \(room.title)", isOn: store.cloudV3ConversationID == room.id) {
+                                        store.switchCloudV3Conversation(room.id)
+                                    }
+                                }
+                                action("生成 6 位邀请码") { store.inviteCloudV3() }
+                                if !store.cloudV3InviteCode.isEmpty {
+                                    note("邀请码：\(store.cloudV3InviteCode)")
+                                }
+                                Picker("模型服务商", selection: $byokProvider) {
+                                    ForEach(ByokProviderPreset.allCases, id: \.self) { p in
+                                        Text(p.rawValue).tag(p)
+                                    }
+                                }
+                                .font(Typo.sans(12))
+                                if byokProvider == .custom {
+                                    debugField("接口地址 (https://...)", text: $byokBaseURL)
+                                    debugField("对话模型 (smart)", text: $byokSmart)
+                                    debugField("快速模型 (fast)", text: $byokFast)
+                                }
+                                SecureField("BYOK 模型密钥", text: $byokKey)
+                                    .font(Typo.mono(11))
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .padding(.horizontal, 11)
+                                    .frame(minHeight: 36)
+                                    .background(Palette.bg, in: RoundedRectangle(cornerRadius: Metrics.radiusCard))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: Metrics.radiusCard)
+                                            .stroke(Palette.rule, lineWidth: 1)
+                                    )
+                                action("验证并保存密钥") {
+                                    let k = byokKey
+                                    byokKey = ""
+                                    store.configureCloudV3Byok(
+                                        provider: byokProvider,
+                                        key: k,
+                                        verify: true,
+                                        baseUrl: byokProvider == .custom ? byokBaseURL : nil,
+                                        smart: byokProvider == .custom ? byokSmart : nil,
+                                        fast: byokProvider == .custom ? byokFast : nil
+                                    )
+                                }
+                                if let mask = store.cloudV3KeyMask { note("当前密钥：\(mask)") }
+                            }
+                            action("退出云端登录") {
+                                Task {
+                                    do {
+                                        try await store.disconnectCloudV3(leaving: false, discardUnsynced: false)
+                                        confirmCloudV3DiscardLogout = false
+                                    } catch CloudError.unsyncedChanges {
+                                        confirmCloudV3DiscardLogout = true
+                                        store.backendStatus = CloudError.unsyncedChanges.localizedMessage
+                                    } catch {
+                                        store.backendStatus = "退出失败：\(error.localizedDescription)"
+                                    }
+                                }
+                            }
+                            if confirmCloudV3DiscardLogout {
+                                action("确认放弃未同步内容并退出") {
+                                    Task {
+                                        do {
+                                            try await store.disconnectCloudV3(leaving: false, discardUnsynced: true)
+                                            confirmCloudV3DiscardLogout = false
+                                        } catch {
+                                            store.backendStatus = "强制退出失败：\(error.localizedDescription)"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if store.cloudV3LegacyPendingOpsCount > 0 {
+                            action("导出旧版未归属草稿（\(store.cloudV3LegacyPendingOpsCount) 条）") {
+                                store.exportCloudV3LegacyPendingOps()
+                            }
+                            if !confirmClearLegacyDrafts {
+                                action("清除旧版未归属草稿…") {
+                                    confirmClearLegacyDrafts = true
+                                }
+                            } else {
+                                note("将永久删除当前检测到的 \(store.cloudV3LegacyPendingOpsCount) 条旧草稿，建议先导出。")
+                                action("确认永久删除这 \(store.cloudV3LegacyPendingOpsCount) 条旧草稿") {
+                                    confirmClearLegacyDrafts = false
+                                    store.clearCloudV3LegacyPendingOps()
+                                }
+                                action("取消清除") {
+                                    confirmClearLegacyDrafts = false
+                                }
+                            }
+                        }
+                        note(store.backendStatus ?? "本机联调：在 apps/edge 运行 cf dev（.dev.vars 开 TEST_EMAIL_LOGIN=1）。")
+                    } else if store.backend.isRemote {
                         TextField("开发者 token", text: $store.backend.token)
                             .font(Typo.mono(11))
                             .textInputAutocapitalization(.never)
@@ -117,7 +244,7 @@ struct DebugPanel: View {
                                     .stroke(Palette.rule, lineWidth: 1)
                             )
                         action("重新连接、拉聊天记录") { store.connectBackend() }
-                        note(store.backendStatus ?? "token 在 server/ 下跑 pnpm create-dev-user 生成。")
+                        note(store.backendStatus ?? "旧版局域网调试入口。")
                     }
                 }
 
@@ -202,6 +329,46 @@ struct DebugPanel: View {
                 .stroke(Palette.rule.opacity(0.8), lineWidth: 1)
         )
         .preferredColorScheme(.light)
+    }
+
+    private var debugHeaderLabel: String {
+        switch store.backend.mode {
+        case .mock: return "DEBUG · MOCK"
+        case .cloudV3: return "DEBUG · CLOUD V3"
+        case .local: return "DEBUG · 本地"
+        case .paired: return "DEBUG · 配对"
+        }
+    }
+
+    private func applyCloudURL() {
+        let trimmed = cloudURLText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed), let scheme = url.scheme, ["http", "https"].contains(scheme.lowercased()) else {
+            store.backendStatus = "地址格式有误，需以 http:// 或 https:// 开头"
+            return
+        }
+        let canonical = CloudEndpointKey.canonical(url)
+        let normalized = URL(string: canonical) ?? url
+        if CloudEndpointKey.canonical(store.backend.baseURL) != canonical {
+            store.backend.baseURL = normalized
+            cloudURLText = canonical
+            store.connectBackend()
+        } else {
+            cloudURLText = canonical
+        }
+    }
+
+    private func debugField(_ placeholder: String, text: Binding<String>) -> some View {
+        TextField(placeholder, text: text)
+            .font(Typo.mono(11))
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .padding(.horizontal, 11)
+            .frame(minHeight: 36)
+            .background(Palette.bg, in: RoundedRectangle(cornerRadius: Metrics.radiusCard))
+            .overlay(
+                RoundedRectangle(cornerRadius: Metrics.radiusCard)
+                    .stroke(Palette.rule, lineWidth: 1)
+            )
     }
 
     private var visitSummary: String {

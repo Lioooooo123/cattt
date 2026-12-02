@@ -20,13 +20,18 @@ export function saveDiary(
     assertViewer(db, { viewerMemberId: owner, scope: "dm" });
     const now = clock.now();
     if (input.clientOpId) {
-      const prior = db.queryOne<{ id: string; author_member_id: string }>(
-        "SELECT id,author_member_id FROM diaries WHERE client_op_id=?",
-        [input.clientOpId],
-      );
+      const prior =
+        db.queryOne<{ diary_id: string; author_member_id: string }>(
+          "SELECT diary_id,author_member_id FROM diary_client_ops WHERE client_op_id=?",
+          [input.clientOpId],
+        ) ??
+        db.queryOne<{ diary_id: string; author_member_id: string }>(
+          "SELECT id AS diary_id,author_member_id FROM diaries WHERE client_op_id=?",
+          [input.clientOpId],
+        );
       if (prior) {
         if (prior.author_member_id !== owner) throw new DomainError("conflict");
-        return prior.id;
+        return prior.diary_id;
       }
     }
     const id = input.id ?? uuidv7(clock);
@@ -57,6 +62,12 @@ export function saveDiary(
         now,
       ],
     );
+    if (input.clientOpId) {
+      db.exec(
+        "INSERT OR IGNORE INTO diary_client_ops(client_op_id,diary_id,author_member_id,created_at) VALUES(?,?,?,?)",
+        [input.clientOpId, id, owner, now],
+      );
+    }
     const authorized = db.queryOne<{ rev: number }>(
       "SELECT rev FROM diaries WHERE id=? AND cat_allowed=1 AND deleted_at IS NULL",
       [id],

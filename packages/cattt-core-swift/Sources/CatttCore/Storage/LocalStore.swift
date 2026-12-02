@@ -4,17 +4,38 @@ import SQLite3
 public struct LocalSnapshot {
   public let seq: Int
   public let rows: [String: [String: Row]]
-}
-public enum PendingWrite: Codable {
-  case message(conversation: String, content: String)
-  case diary(id: String?, date: String, content: String, catAllowed: Bool)
-  var kind: String {
-    if case .message = self { return "message" }
-    return "diary"
+  public let ownerUserId: String?
+  public init(seq: Int, rows: [String: [String: Row]], ownerUserId: String? = nil) {
+    self.seq = seq
+    self.rows = rows
+    self.ownerUserId = ownerUserId
   }
 }
-public struct PendingOp {
-  public let clientOpId: String, write: PendingWrite
+public enum PendingWrite: Codable, Equatable {
+  case message(conversation: String, content: String)
+  case diary(id: String?, date: String, content: String, catAllowed: Bool)
+  case diaryFollowUp(createOpId: String, date: String, content: String, catAllowed: Bool)
+  var kind: String {
+    switch self {
+    case .message: return "message"
+    case .diary: return "diary"
+    case .diaryFollowUp: return "diary_followup"
+    }
+  }
+}
+public struct PendingOp: Codable, Equatable {
+  public let clientOpId: String, write: PendingWrite, createdAt: Int, failedReason: CloudError?,
+    dispatched: Bool
+  public init(
+    clientOpId: String, write: PendingWrite, createdAt: Int = 0, failedReason: CloudError? = nil,
+    dispatched: Bool = false
+  ) {
+    self.clientOpId = clientOpId
+    self.write = write
+    self.createdAt = createdAt
+    self.failedReason = failedReason
+    self.dispatched = dispatched
+  }
 }
 
 private final class Database {
@@ -32,30 +53,40 @@ private final class Database {
       "CREATE TABLE IF NOT EXISTS records(kind TEXT,id TEXT,json TEXT NOT NULL,PRIMARY KEY(kind,id))"
     )
     try run("CREATE TABLE IF NOT EXISTS cursor(seq INTEGER NOT NULL)")
+    try run("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL)")
     try run(
-      "CREATE TABLE IF NOT EXISTS pending_ops(client_op_id TEXT PRIMARY KEY,kind TEXT NOT NULL,payload_json TEXT NOT NULL,created_at INTEGER NOT NULL)"
+      "CREATE TABLE IF NOT EXISTS pending_ops(client_op_id TEXT PRIMARY KEY,kind TEXT NOT NULL,payload_json TEXT NOT NULL,created_at INTEGER NOT NULL,failed_reason TEXT,dispatched INTEGER NOT NULL DEFAULT 0)"
     )
+    _ = try? run("ALTER TABLE pending_ops ADD COLUMN failed_reason TEXT")
+    _ = try? run("ALTER TABLE pending_ops ADD COLUMN dispatched INTEGER NOT NULL DEFAULT 0")
   }
   deinit { sqlite3_close(db) }
-  @discardableResult func run(_ sql: String, _ args: [String] = []) throws -> [[String]] {
+  @discardableResult func run(_ sql: String, _ args: [String?] = []) throws -> [[String?]] {
     var stmt: OpaquePointer?
     func failure() -> NSError { NSError(domain: "SQLite", code: Int(sqlite3_errcode(db))) }
     guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { throw failure() }
     defer { sqlite3_finalize(stmt) }
     for (i, value) in args.enumerated() {
-      guard
-        sqlite3_bind_text(
+      let rc: Int32
+      if let value {
+        rc = sqlite3_bind_text(
           stmt, Int32(i + 1), value, Int32(value.utf8.count),
-          unsafeBitCast(-1, to: sqlite3_destructor_type.self)) == SQLITE_OK
-      else { throw failure() }
+          unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+      } else {
+        rc = sqlite3_bind_null(stmt, Int32(i + 1))
+      }
+      guard rc == SQLITE_OK else { throw failure() }
     }
-    var result: [[String]] = []
+    var result: [[String?]] = []
     while true {
       switch sqlite3_step(stmt) {
       case SQLITE_DONE: return result
       case SQLITE_ROW:
         result.append(
-          (0..<sqlite3_column_count(stmt)).map { String(cString: sqlite3_column_text(stmt, $0)) })
+          (0..<sqlite3_column_count(stmt)).map { col in
+            guard let ptr = sqlite3_column_text(stmt, col) else { return nil }
+            return String(cString: ptr)
+          })
       default: throw failure()
       }
     }
@@ -71,11 +102,32 @@ private final class Database {
     }
   }
 }
+
 public actor LocalStore {
   private let database: Database
   public init(path: String) throws { database = try Database(path) }
   public func cursor() throws -> Int? {
-    try database.run("SELECT seq FROM cursor").first.flatMap { Int($0[0]) }
+    try database.run("SELECT seq FROM cursor").first.flatMap { $0[0].flatMap(Int.init) }
+  }
+  public func ownerUserId() throws -> String? {
+    try database.run("SELECT value FROM meta WHERE key='owner_user_id'").first.flatMap { $0[0] }
+  }
+  public func setOwnerUserId(_ userId: String?) throws {
+    if let userId, !userId.isEmpty {
+      try database.run("INSERT OR REPLACE INTO meta VALUES('owner_user_id',?)", [userId])
+    } else {
+      try database.run("DELETE FROM meta WHERE key='owner_user_id'")
+    }
+  }
+  public func oldestMessageAnchor(for conversationId: String) throws -> String? {
+    try database.run("SELECT value FROM meta WHERE key=?", ["oldest_msg:" + conversationId]).first
+      .flatMap { $0[0] }
+  }
+  public func setOldestMessageAnchor(_ messageId: String, for conversationId: String) throws {
+    try database.run("INSERT OR REPLACE INTO meta VALUES(?,?)", ["oldest_msg:" + conversationId, messageId])
+  }
+  public func clearOldestMessageAnchors() throws {
+    try database.run("DELETE FROM meta WHERE key LIKE 'oldest_msg:%'")
   }
   private func setCursor(_ seq: Int) throws {
     try database.run("DELETE FROM cursor")
@@ -84,9 +136,10 @@ public actor LocalStore {
   public func snapshot() throws -> LocalSnapshot {
     var rows: [String: [String: Row]] = [:]
     for r in try database.run("SELECT kind,id,json FROM records") {
-      rows[r[0], default: [:]][r[1]] = try JSONDecoder().decode(Row.self, from: Data(r[2].utf8))
+      guard let kind = r[0], let id = r[1], let json = r[2] else { continue }
+      rows[kind, default: [:]][id] = try JSONDecoder().decode(Row.self, from: Data(json.utf8))
     }
-    return try LocalSnapshot(seq: cursor() ?? 0, rows: rows)
+    return try LocalSnapshot(seq: cursor() ?? 0, rows: rows, ownerUserId: ownerUserId())
   }
   private func put(_ kind: String, _ id: String, _ row: Row) throws {
     let json = String(decoding: try JSONEncoder().encode(row), as: UTF8.self)
@@ -143,23 +196,267 @@ public actor LocalStore {
   {
     let json = String(decoding: try JSONEncoder().encode(write), as: UTF8.self)
     try database.run(
-      "INSERT INTO pending_ops VALUES(?,?,?,?) ON CONFLICT(client_op_id) DO NOTHING",
+      "INSERT INTO pending_ops(client_op_id,kind,payload_json,created_at,failed_reason,dispatched) VALUES(?,?,?,?,NULL,0) ON CONFLICT(client_op_id) DO NOTHING",
       [clientOpId, write.kind, json, String(Int(Date().timeIntervalSince1970 * 1000))])
   }
-  public func pendingOps() throws -> [PendingOp] {
-    try database.run("SELECT client_op_id,payload_json FROM pending_ops ORDER BY rowid").map {
-      try PendingOp(
-        clientOpId: $0[0], write: JSONDecoder().decode(PendingWrite.self, from: Data($0[1].utf8)))
+  public func pendingOps(includeFailed: Bool = false) throws -> [PendingOp] {
+    let sql =
+      includeFailed
+      ? "SELECT client_op_id,payload_json,created_at,failed_reason,dispatched FROM pending_ops ORDER BY rowid"
+      : "SELECT client_op_id,payload_json,created_at,failed_reason,dispatched FROM pending_ops WHERE failed_reason IS NULL ORDER BY rowid"
+    return try database.run(sql).compactMap { row in
+      guard let id = row[0], let json = row[1] else { return nil }
+      let ts = row[2].flatMap(Int.init) ?? 0
+      let reason = row[3].flatMap(CloudError.init(rawValue:))
+      let dispatched = (row[4].flatMap(Int.init) ?? 0) != 0
+      return try PendingOp(
+        clientOpId: id, write: JSONDecoder().decode(PendingWrite.self, from: Data(json.utf8)),
+        createdAt: ts, failedReason: reason, dispatched: dispatched)
     }
   }
+  public func markPendingOpDispatched(_ id: String) throws {
+    try database.run("UPDATE pending_ops SET dispatched=1 WHERE client_op_id=?", [id])
+  }
+  /// Atomically reads the latest retryable payload for `id` and marks it `dispatched=1` in one
+  /// SQLite transaction so queued mutations behind an in-flight head op can never dispatch stale data.
+  public func claimPendingOpForDispatch(_ id: String) throws -> (
+    op: PendingOp, resolvedDiaryId: String?
+  )? {
+    var claimed: (PendingOp, String?)?
+    try database.transaction {
+      let rows = try database.run(
+        "SELECT client_op_id,payload_json,created_at FROM pending_ops WHERE client_op_id=? AND failed_reason IS NULL",
+        [id])
+      guard let row = rows.first, let opId = row[0], let json = row[1] else { return }
+      let ts = row[2].flatMap(Int.init) ?? 0
+      let write = try JSONDecoder().decode(PendingWrite.self, from: Data(json.utf8))
+      var resolvedDiaryId: String?
+      if case .diaryFollowUp(let createOpId, _, _, _) = write {
+        guard let cloudId = try resolveDiaryCloudId(forCreateOpId: createOpId) else { return }
+        resolvedDiaryId = cloudId
+      }
+      try database.run("UPDATE pending_ops SET dispatched=1 WHERE client_op_id=?", [opId])
+      claimed = (
+        PendingOp(
+          clientOpId: opId, write: write, createdAt: ts, failedReason: nil, dispatched: true),
+        resolvedDiaryId
+      )
+    }
+    return claimed
+  }
+  public func pendingOpExists(_ id: String) throws -> Bool {
+    !(try database.run("SELECT 1 FROM pending_ops WHERE client_op_id=?", [id]).isEmpty)
+  }
+  /// Updates a pending op in-place ONLY if it has never been dispatched over the network.
+  /// Once dispatched, `client_op_id` and its payload are immutable so server idempotency cannot drop edits.
+  @discardableResult
+  public func updatePendingOpIfUndispatched(_ id: String, write: PendingWrite) throws -> Bool {
+    var updated = false
+    try database.transaction {
+      let rows = try database.run("SELECT dispatched FROM pending_ops WHERE client_op_id=?", [id])
+      guard let first = rows.first, (first[0].flatMap(Int.init) ?? 0) == 0 else { return }
+      let json = String(decoding: try JSONEncoder().encode(write), as: UTF8.self)
+      try database.run(
+        "UPDATE pending_ops SET kind=?,payload_json=?,failed_reason=NULL WHERE client_op_id=? AND dispatched=0",
+        [write.kind, json, id])
+      updated = true
+    }
+    return updated
+  }
+  /// Persists or updates an undispatched follow-up visibility mutation targeting an already-dispatched diary creation op.
+  public func enqueueOrUpdateDiaryFollowUp(
+    createOpId: String, date: String, content: String, catAllowed: Bool
+  ) throws {
+    let write = PendingWrite.diaryFollowUp(
+      createOpId: createOpId, date: date, content: content, catAllowed: catAllowed)
+    let json = String(decoding: try JSONEncoder().encode(write), as: UTF8.self)
+    try database.transaction {
+      let rows = try database.run(
+        "SELECT client_op_id,payload_json FROM pending_ops WHERE kind='diary_followup' AND dispatched=0 ORDER BY rowid DESC"
+      )
+      for row in rows {
+        guard let existingId = row[0], let raw = row[1],
+          let decoded = try? JSONDecoder().decode(PendingWrite.self, from: Data(raw.utf8)),
+          case .diaryFollowUp(let target, _, _, _) = decoded, target == createOpId
+        else { continue }
+        try database.run(
+          "UPDATE pending_ops SET payload_json=?,failed_reason=NULL WHERE client_op_id=? AND dispatched=0",
+          [json, existingId])
+        return
+      }
+      try database.run(
+        "INSERT INTO pending_ops(client_op_id,kind,payload_json,created_at,failed_reason,dispatched) VALUES(?,?,?,?,NULL,0)",
+        [UUID().uuidString, write.kind, json, String(Int(Date().timeIntervalSince1970 * 1000))])
+    }
+  }
+  public func resolveDiaryCloudId(forCreateOpId createOpId: String) throws -> String? {
+    for row in try database.run("SELECT id,json FROM records WHERE kind='diary'") {
+      guard let id = row[0], let raw = row[1],
+        let decoded = try? JSONDecoder().decode(Row.self, from: Data(raw.utf8))
+      else { continue }
+      if decoded["client_op_id"] == .string(createOpId) { return id }
+    }
+    return nil
+  }
+  public func markPendingOpFailed(_ id: String, reason: CloudError) throws {
+    try database.run(
+      "UPDATE pending_ops SET failed_reason=? WHERE client_op_id=?", [reason.rawValue, id])
+  }
+  public func retryPendingOp(_ id: String) throws {
+    try database.run("UPDATE pending_ops SET failed_reason=NULL WHERE client_op_id=?", [id])
+  }
   public func removePendingOp(_ id: String) throws {
-    try database.run("DELETE FROM pending_ops WHERE client_op_id=?", [id])
+    try database.transaction {
+      try database.run("DELETE FROM pending_ops WHERE client_op_id=?", [id])
+      let followUps = try database.run(
+        "SELECT client_op_id,payload_json FROM pending_ops WHERE kind='diary_followup'")
+      for row in followUps {
+        guard let followId = row[0], let raw = row[1],
+          let decoded = try? JSONDecoder().decode(PendingWrite.self, from: Data(raw.utf8)),
+          case .diaryFollowUp(let targetOpId, _, _, _) = decoded,
+          targetOpId == id
+        else { continue }
+        try database.run("DELETE FROM pending_ops WHERE client_op_id=?", [followId])
+      }
+    }
+  }
+  /// Atomically stores confirmed server message rows and removes the matching pending op so
+  /// a subsequent `/sync` failure can never hide an already-accepted message.
+  public func confirmSentMessage(_ clientOpId: String, userMessage: Row, assistantMessage: Row)
+    throws
+  {
+    try database.transaction {
+      if case .string(let uid) = userMessage["id"] { try put("message", uid, userMessage) }
+      if case .string(let aid) = assistantMessage["id"] { try put("message", aid, assistantMessage) }
+      try database.run("DELETE FROM pending_ops WHERE client_op_id=?", [clientOpId])
+    }
+  }
+  /// Atomically stores confirmed diary record, removes the matching pending op, and promotes any
+  /// queued follow-up edits targeting `clientOpId` into normal diary update ops referencing `id`.
+  /// Prefers the server's authoritative `diary` row when present so idempotent replays of stale
+  /// creates or revokes never overwrite newer cross-device permissions in local SQLite.
+  @discardableResult
+  public func confirmSavedDiary(
+    _ clientOpId: String, id: String, diary serverDiary: Row? = nil, date: String, content: String,
+    catAllowed: Bool, isCreate: Bool = false
+  ) throws -> Bool {
+    let nowMs = Int(Date().timeIntervalSince1970 * 1000)
+    var promotedFollowUps = false
+    try database.transaction {
+      if let serverDiary {
+        try put("diary", id, serverDiary)
+      } else {
+        let existingRaw = try database.run("SELECT json FROM records WHERE kind='diary' AND id=?", [id])
+          .first.flatMap({ $0[0] })
+        if !(isCreate && existingRaw != nil) {
+          var existing =
+            existingRaw.flatMap { try? JSONDecoder().decode(Row.self, from: Data($0.utf8)) } ?? [:]
+          existing["id"] = .string(id)
+          existing["date_key"] = .string(date)
+          existing["content"] = .string(content)
+          existing["cat_allowed"] = .int(catAllowed ? 1 : 0)
+          existing["client_op_id"] = .string(clientOpId)
+          if existing["created_at"] == nil { existing["created_at"] = .int(nowMs) }
+          existing["updated_at"] = .int(nowMs)
+          try put("diary", id, existing)
+        }
+      }
+      try database.run("DELETE FROM pending_ops WHERE client_op_id=?", [clientOpId])
+
+      let followUps = try database.run(
+        "SELECT client_op_id,payload_json FROM pending_ops WHERE kind='diary_followup' ORDER BY rowid"
+      )
+      for row in followUps {
+        guard let followId = row[0], let raw = row[1],
+          let decoded = try? JSONDecoder().decode(PendingWrite.self, from: Data(raw.utf8)),
+          case .diaryFollowUp(let targetOpId, let fDate, let fContent, let fAllowed) = decoded,
+          targetOpId == clientOpId
+        else { continue }
+        let promoted = PendingWrite.diary(
+          id: id, date: fDate, content: fContent, catAllowed: fAllowed)
+        let promotedJSON = String(decoding: try JSONEncoder().encode(promoted), as: UTF8.self)
+        try database.run(
+          "UPDATE pending_ops SET kind='diary',payload_json=?,failed_reason=NULL,dispatched=0 WHERE client_op_id=?",
+          [promotedJSON, followId])
+        promotedFollowUps = true
+      }
+    }
+    return promotedFollowUps
+  }
+  /// Inspects unowned pending ops left in a legacy pre-owner `local.sqlite` for manual local export/recovery.
+  public static func inspectUnownedLegacyPendingOps(at legacyPath: String) throws -> [PendingOp] {
+    guard FileManager.default.fileExists(atPath: legacyPath) else { return [] }
+    let legacy = try Database(legacyPath)
+    let owner = try legacy.run("SELECT value FROM meta WHERE key='owner_user_id'").first.flatMap {
+      $0[0]
+    }
+    guard owner == nil else { return [] }
+    return try legacy.run(
+      "SELECT client_op_id,payload_json,created_at,failed_reason,dispatched FROM pending_ops ORDER BY rowid"
+    ).compactMap { row in
+      guard let id = row[0], let json = row[1] else { return nil }
+      let ts = row[2].flatMap(Int.init) ?? 0
+      let reason = row[3].flatMap(CloudError.init(rawValue:))
+      let dispatched = (row[4].flatMap(Int.init) ?? 0) != 0
+      return try PendingOp(
+        clientOpId: id, write: JSONDecoder().decode(PendingWrite.self, from: Data(json.utf8)),
+        createdAt: ts, failedReason: reason, dispatched: dispatched)
+    }
+  }
+  /// Deletes ONLY the explicitly confirmed unowned legacy pending ops after re-verifying `owner_user_id IS NULL`.
+  @discardableResult
+  public static func clearLegacyPendingOps(at legacyPath: String, expectedClientOpIds: [String])
+    throws -> Int
+  {
+    guard !expectedClientOpIds.isEmpty, FileManager.default.fileExists(atPath: legacyPath) else {
+      return 0
+    }
+    let legacy = try Database(legacyPath)
+    var deleted = 0
+    try legacy.transaction {
+      let owner = try legacy.run("SELECT value FROM meta WHERE key='owner_user_id'").first.flatMap {
+        $0[0]
+      }
+      guard owner == nil else { throw CloudError.conflict }
+      for id in expectedClientOpIds {
+        let existed = try legacy.run("SELECT 1 FROM pending_ops WHERE client_op_id=?", [id])
+        guard !existed.isEmpty else { continue }
+        try legacy.run("DELETE FROM pending_ops WHERE client_op_id=?", [id])
+        deleted += 1
+      }
+    }
+    return deleted
+  }
+  /// Migrates pending ops from a legacy single-file `local.sqlite` only when ownership can be verified.
+  public func migrateLegacyPendingOpsIfOwned(from legacyPath: String, expectedUserId: String) throws
+  {
+    guard FileManager.default.fileExists(atPath: legacyPath) else { return }
+    let legacy = try Database(legacyPath)
+    let legacyOwner = try legacy.run("SELECT value FROM meta WHERE key='owner_user_id'").first
+      .flatMap { $0[0] }
+    guard legacyOwner == expectedUserId else { return }
+    let ops = try legacy.run(
+      "SELECT client_op_id,kind,payload_json,created_at,failed_reason,dispatched FROM pending_ops ORDER BY rowid"
+    )
+    guard !ops.isEmpty else { return }
+    try database.transaction {
+      for row in ops {
+        guard let id = row[0], let kind = row[1], let json = row[2], let ts = row[3] else {
+          continue
+        }
+        try database.run(
+          "INSERT INTO pending_ops(client_op_id,kind,payload_json,created_at,failed_reason,dispatched) VALUES(?,?,?,?,?,?) ON CONFLICT(client_op_id) DO NOTHING",
+          [id, kind, json, ts, row[4], row[5] ?? "0"])
+      }
+    }
+    try legacy.run("DELETE FROM pending_ops")
   }
   public func wipeAll() throws {
     try database.transaction {
       try database.run("DELETE FROM records")
       try database.run("DELETE FROM cursor")
       try database.run("DELETE FROM pending_ops")
+      try database.run("DELETE FROM meta")
     }
     try database.run("PRAGMA wal_checkpoint(TRUNCATE)")
   }

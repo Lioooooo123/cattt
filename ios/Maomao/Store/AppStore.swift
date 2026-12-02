@@ -22,7 +22,11 @@ final class AppStore: ObservableObject {
         return false
         #endif
     }()
-    @Published var screen: Screen = .home
+    @Published var screen: Screen = .home {
+        didSet {
+            if backend.mode == .cloudV3 { syncCloudV3Scene() }
+        }
+    }
     /// nil = 已经有猫了，走正常四屏。
     @Published var onboarding: OnboardingStep?
 
@@ -34,6 +38,14 @@ final class AppStore: ObservableObject {
     var worldBridge: WorldBridge?
     var v2World: V2WorldBridge?
     var cloudV3: CloudV3Bridge?
+    @Published var cloudV3ConversationID: String?
+    @Published var cloudV3InviteCode: String = ""
+    @Published var cloudV3KeyMask: String?
+    @Published var cloudV3LegacyPendingOpIDs: [String] = []
+    var cloudV3LegacyPendingOpsCount: Int { cloudV3LegacyPendingOpIDs.count }
+    var cloudV3ReportedErrors: Set<String> = []
+    var isEnqueuingCloudV3Message = false
+    var isEnqueuingCloudV3Diary = false
     @Published var viewedIndex = 0
     @Published private(set) var reaction: String?
     @Published private(set) var camera = WorldCamera()
@@ -391,7 +403,9 @@ final class AppStore: ObservableObject {
         world.yard3D?.onTap = { [weak self] target, point in
             guard let self, screen == .home, !mailboxOpen, !showsMe else { return }
             switch target {
-            case "cat": poke()
+            case "cat":
+                poke()
+                if backend.mode == .cloudV3 { actCloudV3Yard(.pet) }
             case "mailbox": openMailbox(anchor: point)
             case "bowl": fillBowl()
             default: break
@@ -442,6 +456,7 @@ final class AppStore: ObservableObject {
     func interact(with index: Int) {
         world.request(index)
         if let failure=world.simulation.failure {flash(failure)}
+        if backend.mode == .cloudV3 { inviteCloudV3Seat(index: index) }
     }
     func look(at index: Int) {
         guard world.scene.destinations.indices.contains(index) else {return}
@@ -592,6 +607,10 @@ final class AppStore: ObservableObject {
     func send() {
         let text = draft.trimmed
         guard !text.isEmpty, !isStreaming else { return }
+        if backend.mode == .cloudV3 {
+            sendCloudV3Draft(text)
+            return
+        }
         interactedThisSession = true
 
         let id = "u" + UUID().uuidString
@@ -644,6 +663,10 @@ final class AppStore: ObservableObject {
     ///
     /// 原型把超时气泡留在原地又追加一条新回复，看起来像猫说了两次。这里改成先撤再重试。
     func retryAfterTimeout(messageID: String) {
+        if backend.mode == .cloudV3 {
+            flash("请检查模型设置后重新发送")
+            return
+        }
         guard let index = messages.firstIndex(where: { $0.id == messageID }) else { return }
         let previousUserMessage = messages[..<index].last { $0.role == .user }
         withAnimation(.easeOut(duration: Metrics.fadeFast)) {
@@ -765,6 +788,10 @@ final class AppStore: ObservableObject {
         let text = captureText.trimmed
         guard !text.isEmpty else {
             isCapturing = false
+            return
+        }
+        if backend.mode == .cloudV3 {
+            saveCloudV3Capture(text: text, catAllowed: captureForCat)
             return
         }
         let formatter = DateFormatter()

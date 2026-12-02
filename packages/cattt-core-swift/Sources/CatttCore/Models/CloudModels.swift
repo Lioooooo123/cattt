@@ -2,8 +2,62 @@ import Foundation
 
 public enum CloudError: String, Error, Codable {
   case unauthorized, forbidden, conflict, capacity, invalid, model_error, byok_unauthorized,
-    byok_quota_exceeded, model_rate_limited, unsyncedChanges
+    byok_quota_exceeded, model_rate_limited, unsyncedChanges, unavailable
   case server = "internal"
+  public var localizedMessage: String {
+    switch self {
+    case .unauthorized: return "登录状态已失效，请重新登录。"
+    case .forbidden: return "当前账号还没有加入小院，或无权访问该内容。"
+    case .conflict: return "当前操作有冲突，请刷新后重试。"
+    case .capacity: return "这个小院已经满员（最多 2 位成员）。"
+    case .invalid: return "输入内容或格式有误，请检查后重试。"
+    case .model_error: return "模型服务暂时没有回应，请稍后再试。"
+    case .byok_unauthorized: return "模型密钥无效或已过期，请在模型设置里检查。"
+    case .byok_quota_exceeded: return "模型服务额度已用尽，请检查服务商账单或额度。"
+    case .model_rate_limited: return "模型请求过于频繁，请稍等片刻再试。"
+    case .unsyncedChanges: return "还有未同步的消息或日记，联网后可重试，或确认放弃本地草稿。"
+    case .unavailable: return "云端服务暂时繁忙，请几秒后再试。"
+    case .server: return "云端服务开小差了，请稍后重试。"
+    }
+  }
+}
+public struct HealthStatus: Codable, Equatable {
+  public let ok: Bool, service: String
+}
+public enum CloudEndpointKey {
+  /// Produces a canonical service identifier shared by Keychain and SQLite isolation.
+  /// Strips query/fragment/trailing slashes and normalizes scheme, host, and default ports.
+  public static func canonical(_ url: URL) -> String {
+    guard var c = URLComponents(url: url, resolvingAgainstBaseURL: true) else {
+      return url.absoluteString
+    }
+    let scheme = (c.scheme ?? "https").lowercased()
+    let host = (c.host ?? "localhost").lowercased()
+    var port = c.port
+    if (scheme == "http" && port == 80) || (scheme == "https" && port == 443) { port = nil }
+    var path = c.percentEncodedPath
+    while path.hasSuffix("/") && path.count > 1 { path.removeLast() }
+    if path == "/" { path = "" }
+    c.scheme = scheme
+    c.host = host
+    c.port = port
+    c.percentEncodedPath = path
+    c.query = nil
+    c.fragment = nil
+    return c.string ?? "\(scheme)://\(host)"
+  }
+  public static func fileSlug(for url: URL) -> String {
+    let key = canonical(url)
+    var hash: UInt64 = 14_695_981_039_346_656_037
+    for byte in key.utf8 {
+      hash ^= UInt64(byte)
+      hash &*= 1_099_511_628_211
+    }
+    let host = (URLComponents(url: url, resolvingAgainstBaseURL: true)?.host ?? "local")
+      .lowercased()
+      .map { $0.isLetter || $0.isNumber || $0 == "-" ? $0 : "_" }
+    return "\(String(host))-\(String(hash, radix: 16))"
+  }
 }
 public enum ByokProviderPreset: String, Codable, CaseIterable {
   case deepseek, openrouter, openai, gemini, custom
@@ -49,7 +103,14 @@ public struct Tokens: Codable, Equatable {
 }
 public struct Household: Codable { public let householdId: String }
 public struct Invite: Codable { public let code: String }
-public struct RecordID: Codable { public let id: String }
+public struct RecordID: Codable {
+  public let id: String
+  public let diary: Row?
+  public init(id: String, diary: Row? = nil) {
+    self.id = id
+    self.diary = diary
+  }
+}
 public struct TicketCreated: Codable { public let id, runId: String }
 public struct SentMessage: Codable {
   public let userMessage, assistantMessage: Row, turnId: String, seq: Int, duplicate: Bool

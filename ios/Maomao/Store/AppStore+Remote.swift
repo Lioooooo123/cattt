@@ -94,9 +94,13 @@ extension AppStore {
         isWaiting = false
         isStreaming = false
         backend.mode = mode
+        if mode == .cloudV3 {
+            backend.token = ""
+        }
         if mode != .cloudV3, let activeCloud = cloudV3 {
             cloudV3 = nil
-            Task { await activeCloud.session.realtime.stop() }
+            backend.accountID = nil
+            Task { await activeCloud.invalidate() }
         }
         if mode == .mock {
             worldBridge?.stop(); worldBridge = nil
@@ -182,6 +186,9 @@ extension AppStore {
     /// 返回是否插入了旧页；失败保留游标，下一次从同一位置重试。
     @discardableResult
     func loadEarlierMessages() async -> Bool {
+        if backend.mode == .cloudV3 {
+            return await loadEarlierCloudV3Messages()
+        }
         guard backend.isRemote, hasEarlierMessages, !isLoadingEarlierMessages,
               let before = earliestMessageSequence else { return false }
         let generation = historyGeneration
@@ -220,12 +227,17 @@ extension AppStore {
     // MARK: - 一轮回复
 
     func remoteSend(localID: String, text: String) {
+        if backend.mode == .cloudV3 {
+            sendCloudV3Message(localID: localID, text: text)
+            return
+        }
         // 本地 id 是 "u" + client_message_id，重试时拆回来用同一个
         startRemoteTurn(.send(clientMessageID: String(localID.dropFirst()), text: text), userLocalID: localID,
                         diaryEntryID: messages.first(where: { $0.id == localID })?.diaryEntryID)
     }
 
     func remoteReply(to userMessageID: String) {
+        guard backend.mode != .cloudV3 else { return }
         isWaiting = true
         startRemoteTurn(.reply(userMessageID: userMessageID, requestID: UUID().uuidString), userLocalID: nil)
     }
@@ -416,6 +428,10 @@ extension AppStore {
     /// 停止：界面立刻停住；服务端那边按已生成的字存成 stopped。
     /// 流不断开，等 done 回来拿到服务端的消息 id（「不要再提」要用）。
     func remoteStop() {
+        if backend.mode == .cloudV3 {
+            stopCloudV3Streaming()
+            return
+        }
         remoteStopped = true
         isStreaming = false
         isWaiting = false
@@ -454,6 +470,7 @@ extension AppStore {
     // MARK: - 其他
 
     func remoteMarkBoundary(messageID: String) {
+        guard backend.mode != .cloudV3 else { return }
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
@@ -471,7 +488,7 @@ extension AppStore {
     /// 创建流程走完：名字、外观、气质、四条特征写到服务端。
     func remoteUpdateCat() {
         // 配对后档案以电脑为准；不能把演示/创建草稿自动覆盖上去。
-        guard backend.mode != .paired else { return }
+        guard backend.mode != .paired, backend.mode != .cloudV3 else { return }
         let traits = Dictionary(uniqueKeysWithValues: traitLevels.map { ($0.key.rawValue, $0.value) })
         let (name, appearance, temperament) = (catName, pickedAppearance, temperament.rawValue)
         let client = api

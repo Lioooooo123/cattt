@@ -10,6 +10,10 @@ extension AppStore {
     }
 
     func syncDiary() {
+        if backend.mode == .cloudV3 {
+            syncCloudV3Diaries()
+            return
+        }
         guard v2Chat == nil, backend.isRemote, !backend.token.isEmpty, !diaryLoadFailed else { return }
         guard diarySyncTask == nil else { diarySyncAgain = true; return }
         let generation = diaryGeneration
@@ -143,6 +147,21 @@ extension AppStore {
     }
 
     func setDiaryVisibility(_ entry: DiaryEntry, forCat: Bool) {
+        if backend.mode == .cloudV3 {
+            guard entry.kind == .text else { return }
+            if !forCat {
+                chatSource = nil
+                if isStreaming || isWaiting { stopStreaming() }
+            }
+            updateCloudV3DiaryVisibility(
+                cloudId: entry.cloudID,
+                pendingOpId: entry.pendingMutationID,
+                date: entry.dayKey,
+                content: entry.text,
+                catAllowed: forCat
+            )
+            return
+        }
         guard backend.isRemote, let i = entries.firstIndex(where: { $0.id == entry.id }), entry.kind == .text else { return }
         var archive = diaryArchive
         archive.entries[i].isPrivate = !forCat

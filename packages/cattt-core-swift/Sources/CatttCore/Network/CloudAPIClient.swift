@@ -41,6 +41,13 @@ public struct CloudAPIClient {
     guard !id.isEmpty, id != ".", id != "..", !id.contains("/") else { throw CloudError.invalid }
     return id
   }
+  public func health() async throws -> HealthStatus {
+    do { return try await auth.transport.send(auth.transport.rawRequest("GET", "healthz")) } catch
+      let e as HTTPFailure
+    {
+      throw e.code
+    }
+  }
   public func createHousehold() async throws -> Household { try await call("POST", "households") }
   public func invite() async throws -> Invite { try await call("POST", "households/invites") }
   public func join(code: String) async throws -> Household {

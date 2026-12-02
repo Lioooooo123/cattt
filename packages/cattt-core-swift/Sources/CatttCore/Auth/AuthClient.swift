@@ -17,14 +17,21 @@ public actor AuthClient {
   private let store: TokenStore
   private var flight: Task<Tokens, Error>?
   private var generation = UUID()
+  private var invalidated = false
   public init(
     baseURL: URL, session: URLSession = URLSession(configuration: .ephemeral), tokens: TokenStore
   ) {
     transport = Transport(baseURL: baseURL, session: session)
     store = tokens
   }
+  public func invalidate() {
+    invalidated = true
+    generation = UUID()
+    flight?.cancel()
+    flight = nil
+  }
   public func current() throws -> Tokens {
-    guard let tokens = try store.read() else { throw CloudError.unauthorized }
+    guard !invalidated, let tokens = try store.read() else { throw CloudError.unauthorized }
     return tokens
   }
   public func appleNonce() async throws -> AppleNonce {
@@ -36,6 +43,7 @@ public actor AuthClient {
   }
   public func login(_ credential: LoginCredential, deviceId: String, nickname: String) async throws
   {
+    guard !invalidated else { throw CancellationError() }
     var body: Row = ["deviceId": .string(deviceId), "nickname": .string(nickname)]
     switch credential {
     case .identityToken(let v, let nonce):
@@ -47,11 +55,12 @@ public actor AuthClient {
     let epoch = generation
     do {
       let tokens: Tokens = try await transport.send(transport.request("POST", "auth/login", body))
-      guard epoch == generation else { throw CancellationError() }
+      guard !invalidated, epoch == generation else { throw CancellationError() }
       try replace(tokens)
     } catch let e as HTTPFailure { throw e.code }
   }
   func refresh(rejected: Tokens) async throws -> Tokens {
+    guard !invalidated else { throw CancellationError() }
     let latest = try current()
     guard latest.userId == rejected.userId else { throw CloudError.unauthorized }
     if latest != rejected { return latest }
@@ -62,7 +71,7 @@ public actor AuthClient {
       do {
         let next: Tokens = try await transport.send(
           transport.request("POST", "auth/refresh", ["refreshToken": .string(latest.refreshToken)]))
-        guard epoch == generation else { throw CancellationError() }
+        guard !invalidated, epoch == generation else { throw CancellationError() }
         let updated = Tokens(
           accessToken: next.accessToken, refreshToken: next.refreshToken, userId: latest.userId)
         try store.write(updated)

@@ -80,6 +80,11 @@ struct LocationRail: View {
                         bridge.request(destination: YardIntent.places[index], activity: "sit")
                     }
                 }
+            } else if store.backend.mode == .cloudV3, store.cloudV3SignedIn, store.cloudV3?.session.needsHousehold != true {
+                Button("陪我坐一会儿") {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    store.inviteCloudV3Seat(index: index)
+                }
             }
         }
     }

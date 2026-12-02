@@ -61,6 +61,14 @@ const statements = [
   updated_at INTEGER NOT NULL
 )`,
   `CREATE INDEX IF NOT EXISTS idx_diaries_author_date ON diaries(author_member_id, date_key)`,
+  `CREATE TABLE IF NOT EXISTS diary_client_ops (
+  client_op_id TEXT PRIMARY KEY,
+  diary_id TEXT NOT NULL,
+  author_member_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+)`,
+  `INSERT OR IGNORE INTO diary_client_ops(client_op_id, diary_id, author_member_id, created_at)
+  SELECT client_op_id, id, author_member_id, updated_at FROM diaries WHERE client_op_id IS NOT NULL`,
   `CREATE TABLE IF NOT EXISTS memories (
   id TEXT PRIMARY KEY,
   kind TEXT NOT NULL,                  

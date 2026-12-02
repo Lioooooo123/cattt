@@ -7,6 +7,10 @@ extension AppStore {
             Task { await work.refresh() }
             return
         }
+        if backend.mode == .cloudV3 {
+            syncCloudV3Diaries()
+            return
+        }
         guard backend.isRemote, !backend.token.isEmpty else { return }
         syncDiary()
         guard !isWaiting, !isStreaming else { inboxRefreshPending = true; return }

@@ -64,6 +64,7 @@ test("退院销毁私有数据、密钥与私聊索引，保留只读群聊", as
   h.leave("A");
   for (const table of [
     "diaries",
+    "diary_client_ops",
     "byok_configs",
     "memories",
     "messages_fts",
@@ -186,5 +187,36 @@ test("新成员首次同步能识别建院人，个人导出仅含本人的私�
   expect(backup).toContain("私人日记A");
   expect(backup).not.toContain("私人沟通B");
   expect(backup).not.toContain("私人日记B");
+  db.close();
+});
+test("跨设备撤回日记后重放原创建操作 ID 不得复制或重新授权", () => {
+  const { db, h } = scenario();
+  const createdId = h.saveDiary("A", {
+    date: "2026-12-02",
+    content: "跨设备日记",
+    catAllowed: true,
+    clientOpId: "op-create-a",
+  });
+  const revokedId = h.saveDiary("A", {
+    id: createdId,
+    date: "2026-12-02",
+    content: "跨设备日记",
+    catAllowed: false,
+    clientOpId: "op-revoke-b",
+  });
+  expect(revokedId).toBe(createdId);
+  // Device A missed the create response and replays the original create op after Device B revoked it.
+  const replayedId = h.saveDiary("A", {
+    date: "2026-12-02",
+    content: "跨设备日记",
+    catAllowed: true,
+    clientOpId: "op-create-a",
+  });
+  expect(replayedId).toBe(createdId);
+  const rows = db.query<{ id: string; cat_allowed: number }>(
+    "SELECT id,cat_allowed FROM diaries WHERE author_member_id='A'",
+  );
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toEqual({ id: createdId, cat_allowed: 0 });
   db.close();
 });

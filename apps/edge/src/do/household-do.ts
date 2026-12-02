@@ -228,7 +228,11 @@ export class HouseholdDO extends DurableObject<Env> {
         diary.parse(await c.req.json()),
       );
       await this.reconcileAlarm();
-      return c.json({ id });
+      const row = this.db.queryOne<Record<string, unknown>>(
+        "SELECT * FROM diaries WHERE id=? AND author_member_id=?",
+        [id, c.var.member],
+      );
+      return c.json({ id, diary: row ?? undefined });
     });
     app.post("/tickets", async (c) => {
       const ticket = createTicket(

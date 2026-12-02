@@ -519,6 +519,9 @@ export class HouseholdService {
         viewer,
       ]);
       this.db.exec("DELETE FROM diaries WHERE author_member_id=?", [viewer]);
+      this.db.exec("DELETE FROM diary_client_ops WHERE author_member_id=?", [
+        viewer,
+      ]);
       const privateRows = this.db.query<Memory>(
         "SELECT * FROM memories WHERE source_member_id=? AND (source_scope IN ('dm','diary') OR relay_policy!='shared')",
         [viewer],

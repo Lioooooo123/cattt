@@ -168,6 +168,10 @@ extension AppStore {
 
     /// 点碗（或碗旁的水壶）：一天倒一次就满，再点只是水面晃一下。
     func fillBowl() {
+        if backend.mode == .cloudV3 {
+            pourCloudV3Water()
+            return
+        }
         if let v2World {
             if v2World.canSubmit { _ = world.fillSharedBowl() }
             return

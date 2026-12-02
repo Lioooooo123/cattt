@@ -50,13 +50,14 @@ struct DiaryEntry: Identifiable, Equatable, Codable {
         photoCaption: String? = nil,
         createdAt: Date = Date(),
         timeZone: TimeZone = .current,
-        recordedTimeZoneID: String? = nil
+        recordedTimeZoneID: String? = nil,
+        dayKey: String? = nil
     ) {
         self.id = id
         self.time = time
         self.createdAt = createdAt
         self.timeZoneID = recordedTimeZoneID ?? timeZone.identifier
-        self.dayKey = DiaryDay.key(for: createdAt, timeZone: timeZone)
+        self.dayKey = (dayKey?.isEmpty == false ? dayKey! : DiaryDay.key(for: createdAt, timeZone: timeZone))
         self.kind = kind
         self.visit = visit
         self.text = text

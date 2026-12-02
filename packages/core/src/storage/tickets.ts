@@ -3,6 +3,11 @@ import type { SqlDriver } from "./driver";
 import { type Clock, uuidv7 } from "../ids";
 import { type SourceRef, DomainError } from "../types";
 import { assertViewer } from "../context/visibility";
+export const workerBudget = {
+  maxRounds: 8,
+  maxTokens: 60000,
+  maxWeb: 8,
+} as const;
 export function dispatchTicket(
   db: SqlDriver,
   clock: Clock,
@@ -35,7 +40,7 @@ export function dispatchTicket(
       runId = uuidv7(clock),
       now = clock.now();
     db.exec(
-      "INSERT INTO tickets(id,kind,creator_member_id,target_conversation_id,status,spec_json,budget_json,source_refs_json,created_at,updated_at) VALUES(?,?,?,?,'running',?,'{}',?,?,?)",
+      "INSERT INTO tickets(id,kind,creator_member_id,target_conversation_id,status,spec_json,budget_json,source_refs_json,created_at,updated_at) VALUES(?,?,?,?,'running',?,?,?,?,?)",
       [
         id,
         t.kind === "cat_diary" ? "delegation" : t.kind,
@@ -45,6 +50,7 @@ export function dispatchTicket(
           urgent: t.urgent === true,
           artifact: t.kind === "cat_diary" ? "cat_diary" : "message",
         }),
+        JSON.stringify(t.kind === "delegation" ? workerBudget : {}),
         JSON.stringify(sources),
         now,
         now,
@@ -81,6 +87,7 @@ export function createTicket(
   clock: Clock,
   creator: string,
   input: unknown,
+  sourceMessageId?: string,
 ) {
   const t = ticketInput.parse(input);
   if (
@@ -100,6 +107,11 @@ export function createTicket(
       "UPDATE tickets SET due_at=?,spec_json=json_set(spec_json,'$.content',?) WHERE id=?",
       [t.dueAt ?? null, t.content, id],
     );
+    if (t.kind === "delegation")
+      db.exec(
+        "UPDATE tickets SET spec_json=json_set(spec_json,'$.userTextSource',?) WHERE id=?",
+        [sourceMessageId ?? "direct", id],
+      );
     db.exec(
       "INSERT INTO scheduled_jobs VALUES(?,'ticket_due',?,?,'pending',?,?)",
       [runId, t.dueAt ?? now, JSON.stringify({ runId }), now, now],
@@ -116,8 +128,12 @@ export function listTickets(db: SqlDriver, viewer: string) {
 }
 export function ticketRun(db: SqlDriver, viewer: string, id: string) {
   assertViewer(db, { scope: "dm", viewerMemberId: viewer });
-  const row = db.queryOne<{ run_id: string; status: string }>(
-    "SELECT r.run_id,t.status FROM tickets t JOIN ticket_runs r ON r.ticket_id=t.id WHERE t.id=? AND t.creator_member_id=?",
+  const row = db.queryOne<{
+    run_id: string;
+    status: string;
+    round: number | null;
+  }>(
+    "SELECT r.run_id,t.status,json_extract(t.result_json,'$.round') round FROM tickets t JOIN ticket_runs r ON r.ticket_id=t.id WHERE t.id=? AND t.creator_member_id=?",
     [id, viewer],
   );
   if (!row) throw new DomainError("forbidden");
@@ -141,9 +157,10 @@ export function cancelTicket(
     db.exec("UPDATE ticket_runs SET status='cancelled' WHERE run_id=?", [
       run.run_id,
     ]);
-    db.exec("UPDATE scheduled_jobs SET status='cancelled' WHERE id=?", [
-      run.run_id,
-    ]);
+    db.exec(
+      "UPDATE scheduled_jobs SET status='cancelled' WHERE id=? OR (kind='ticket_followup' AND json_extract(payload_json,'$.runId')=?)",
+      [run.run_id, run.run_id],
+    );
     appendEvent(db, clock.now(), "ticket", id, viewer);
   });
 }
@@ -152,12 +169,13 @@ export function markTicketWaitingInput(
   runId: string,
   waiting: boolean,
   question?: string,
+  round?: number,
 ) {
   db.exec(
     "UPDATE tickets SET status=?,result_json=? WHERE status=? AND id=(SELECT ticket_id FROM ticket_runs WHERE run_id=? AND status='dispatched')",
     [
       waiting ? "waiting_input" : "running",
-      waiting && question ? JSON.stringify({ question }) : null,
+      waiting && question ? JSON.stringify({ question, round }) : null,
       waiting ? "running" : "waiting_input",
       runId,
     ],

@@ -11,6 +11,10 @@ export type Run = {
   ticketId?: string;
   currentUserText?: string;
   since?: number;
+  saveProgress?: (note: string) => void;
+  setFollowup?: (at: number, note: string) => boolean;
+  takeWebSlot?: () => boolean;
+  active?: () => boolean;
   afterTicket?: () => Promise<void>;
 };
 export type Context = {

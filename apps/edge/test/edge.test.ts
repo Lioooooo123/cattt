@@ -588,6 +588,30 @@ it("托付模型请求补充后按成员权限续跑", async () => {
     ).status,
   ).toBe(403);
   await json(api("tickets/" + id + "/supplement", token, { content: "公园" }));
+  const runId = await runInDurableObject(h.stub, (_, s) =>
+    String(
+      s.storage.sql
+        .exec("SELECT run_id FROM ticket_runs WHERE ticket_id=?", id)
+        .one().run_id,
+    ),
+  );
+  await (
+    await env.DELEGATION_WORKFLOW.get(runId)
+  ).sendEvent({
+    type: "user-supplement",
+    payload: { round: 1, content: "九点" },
+  });
+
+  await expect
+    .poll(
+      async () =>
+        (await json<{ question?: string }[]>(api("tickets", token)))[0]
+          ?.question,
+      { timeout: 10000 },
+    )
+    .toBe("几点去？");
+  expect(await status()).toBe("waiting_input");
+  await json(api("tickets/" + id + "/supplement", token, { content: "九点" }));
   await expect.poll(status, { timeout: 10000 }).toBe("published");
 });
 it("离线群聊通知携带有效 ES256 签名，APNs 410 清理设备", async () => {
@@ -1389,4 +1413,226 @@ it("伴侣动作经 Alarm 和 Fast 研判发布到接收者单聊，重放不重
   );
   await h.stub.triage(String(event!.batch_id));
   expect(await messages()).toHaveLength(1);
+});
+
+it("托付第二轮并发及持久化重放只查一次，第三轮经 Workflow 发布网页引用", async () => {
+  const h = await home();
+  await json(
+    api("byok", h.a.accessToken, { provider: "deepseek", key }, "PUT"),
+  );
+  const { runId } = await json<{ runId: string }>(
+    api("tickets", h.a.accessToken, {
+      kind: "delegation",
+      target: h.dm,
+      content: "调查茶花",
+    }),
+  );
+  expect(await h.stub.workerRound(runId, 1)).toEqual({ kind: "continue" });
+  const rounds = await Promise.all([
+    h.stub.workerRound(runId, 2),
+    h.stub.workerRound(runId, 2),
+  ]);
+  expect(rounds).toEqual([{ kind: "continue" }, { kind: "continue" }]);
+  await runDurableObjectAlarm(h.stub);
+  await expect
+    .poll(() => json(api("tickets", h.a.accessToken)), { timeout: 10000 })
+    .toMatchObject([{ status: "published" }]);
+  await runInDurableObject(h.stub, (_, s) => {
+    const sql = s.storage.sql;
+    expect(sql.exec("SELECT count(*) n FROM ticket_rounds").one().n).toBe(3);
+    expect(sql.exec("SELECT count(*) n FROM ticket_steps").one().n).toBe(5);
+    expect(
+      sql
+        .exec("SELECT count(*) n FROM usage_ledger WHERE category='delegation'")
+        .one().n,
+    ).toBe(3);
+    expect(
+      sql.exec("SELECT count(*) n FROM web_requests WHERE kind='search'").one()
+        .n,
+    ).toBe(1);
+    const last = JSON.parse(
+      String(
+        sql.exec("SELECT outcome_json FROM ticket_rounds WHERE round=3").one()
+          .outcome_json,
+      ),
+    );
+    expect(last.outcome.refs).toMatchObject([expect.stringMatching(/^web:/)]);
+  });
+});
+it("巡检仅终止超时的运行中托付，创建者单聊只通知一次", async () => {
+  const h = await home();
+  await runInDurableObject(h.stub, async (obj, s) => {
+    const db = new DoSqlDriver(s.storage);
+    for (const kind of [
+      "delegation",
+      "delegation",
+      "reminder",
+      "cat_diary",
+    ] as const) {
+      const runId = dispatchTicket(db, systemClock, {
+        creator: h.a.userId,
+        target: h.group,
+        kind,
+        sources: [],
+      });
+      if (!db.queryOne("SELECT 1 FROM ticket_run_starts"))
+        await obj.waiting(runId, true);
+      db.exec("INSERT INTO ticket_run_starts VALUES(?,1)", [runId]);
+    }
+    await obj.alarm();
+    await obj.alarm();
+    expect(
+      db.query("SELECT id FROM tickets WHERE status='failed'"),
+    ).toHaveLength(1);
+    expect(
+      db.query("SELECT id FROM tickets WHERE status='waiting_input'"),
+    ).toHaveLength(1);
+    expect(
+      db.query(
+        "SELECT conversation_id FROM messages WHERE content LIKE '这件事我卡住了%'",
+      ),
+    ).toEqual([{ conversation_id: h.dm }]);
+    expect(
+      db.query("SELECT id FROM scheduled_jobs WHERE kind='watchdog'"),
+    ).toHaveLength(0);
+  });
+});
+
+it("模型请求期间取消或退院，整轮丢弃", async () => {
+  for (const action of ["cancel", "leave"]) {
+    const h = await home();
+    await json(api("byok", h.a.accessToken, config, "PUT"));
+    const ticket = await json<{ id: string; runId: string }>(
+      api("tickets", h.a.accessToken, {
+        kind: "delegation",
+        target: h.dm,
+        content: "持续调查",
+      }),
+    );
+    const pending = h.stub.workerRound(ticket.runId, 1);
+    await expect
+      .poll(
+        () =>
+          runInDurableObject(
+            h.stub,
+            (_, s) =>
+              s.storage.sql
+                .exec(
+                  "SELECT count(*) n FROM usage_ledger WHERE category='delegation'",
+                )
+                .one().n,
+          ),
+        { interval: 5 },
+      )
+      .toBe(1);
+    if (action === "cancel")
+      await json(api("tickets/" + ticket.id + "/cancel", h.a.accessToken, {}));
+    else await h.stub.leave(h.a.userId);
+    expect(await pending).toEqual({ kind: "cancelled" });
+    await runInDurableObject(h.stub, (_, s) => {
+      for (const table of [
+        "ticket_steps",
+        "ticket_rounds",
+        ...(action === "leave" ? ["ticket_run_starts"] : []),
+      ])
+        expect(
+          s.storage.sql.exec("SELECT count(*) n FROM " + table).one().n,
+        ).toBe(0);
+    });
+  }
+});
+it("八轮工具调用后 Workflow 用已有材料收尾", async () => {
+  const h = await home();
+  await json(api("byok", h.a.accessToken, config, "PUT"));
+  await json(
+    api("tickets", h.a.accessToken, {
+      kind: "delegation",
+      target: h.dm,
+      content: "持续调查",
+    }),
+  );
+  await runDurableObjectAlarm(h.stub);
+  await expect
+    .poll(() => json(api("tickets", h.a.accessToken)), { timeout: 15000 })
+    .toMatchObject([{ status: "published" }]);
+  await runInDurableObject(h.stub, (_, s) => {
+    expect(
+      s.storage.sql.exec("SELECT count(*) n FROM ticket_rounds").one().n,
+    ).toBe(9);
+    expect(
+      s.storage.sql
+        .exec("SELECT count(*) n FROM ticket_steps WHERE role='progress'")
+        .one().n,
+    ).toBe(8);
+  });
+});
+
+it("请求补充时安排的跟进作业能恢复同一次等待", async () => {
+  const h = await home();
+  await json(api("byok", h.a.accessToken, config, "PUT"));
+  await json(
+    api("tickets", h.a.accessToken, {
+      kind: "delegation",
+      target: h.dm,
+      content: "安排跟进",
+    }),
+  );
+  await runDurableObjectAlarm(h.stub);
+  await expect
+    .poll(() => json(api("tickets", h.a.accessToken)), { timeout: 10000 })
+    .toMatchObject([{ status: "waiting_input" }]);
+  await runInDurableObject(h.stub, (_, s) => {
+    expect(
+      s.storage.sql
+        .exec(
+          "SELECT count(*) n FROM scheduled_jobs WHERE kind='ticket_followup' AND status='pending'",
+        )
+        .one().n,
+    ).toBe(1);
+    s.storage.sql.exec(
+      "UPDATE scheduled_jobs SET run_at=1 WHERE kind='ticket_followup'",
+    );
+  });
+  await runDurableObjectAlarm(h.stub);
+  await expect
+    .poll(() => json(api("tickets", h.a.accessToken)), { timeout: 10000 })
+    .toMatchObject([{ status: "published" }]);
+});
+
+it("转告单轮只读授权来源，提醒零模型直发", async () => {
+  const h = await home();
+  await json(api("byok", h.a.accessToken, config, "PUT"));
+  const { id } = await json<{ id: string }>(
+    api(
+      "diaries",
+      h.a.accessToken,
+      { date: "2026-12-02", content: "明天九点", catAllowed: true },
+      "PUT",
+    ),
+  );
+  for (const ticket of [
+    { kind: "relay", sources: [{ type: "diary", id, rev: 1 }] },
+    { kind: "reminder", dueAt: Date.now() },
+  ])
+    await json(
+      api("tickets", h.a.accessToken, {
+        ...ticket,
+        target: h.dm,
+        content: "复述约定",
+      }),
+    );
+  await runDurableObjectAlarm(h.stub);
+  await expect
+    .poll(() => json(api("tickets", h.a.accessToken)), { timeout: 10000 })
+    .toMatchObject([{ status: "published" }, { status: "published" }]);
+  await runInDurableObject(h.stub, (_, s) => {
+    expect(
+      s.storage.sql.exec("SELECT count(*) n FROM ticket_rounds").one().n,
+    ).toBe(0);
+    expect(
+      s.storage.sql
+        .exec("SELECT count(*) n FROM usage_ledger WHERE category='delegation'")
+        .one().n,
+    ).toBe(1);
+  });
 });

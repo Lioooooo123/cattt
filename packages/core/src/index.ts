@@ -29,3 +29,5 @@ export * from "./web/quota";
 export * from "./llm/gateway";
 export * from "./household/triage";
 export * from "./household/attention";
+export * from "./household/worker";
+export * from "./household/worker-jobs";

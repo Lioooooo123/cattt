@@ -30,6 +30,7 @@ async function withinQuota(ctx: Context, perform: () => Promise<unknown>) {
         TICKET_WEB_LIMIT)
   )
     return "今天查得够多了";
+  if (run.takeWebSlot && !run.takeWebSlot()) return "联网预算已用完";
   const slot = { ticketId: run.ticketId };
   pending.add(slot);
   inFlight.set(db, pending);
@@ -62,6 +63,7 @@ async function record(
     "SHA-256",
     new TextEncoder().encode(JSON.stringify(result)),
   );
+  if (ctx.run.active && !ctx.run.active()) throw new Error("事项已结束");
   assertViewer(ctx.db, ctx.view);
   recordWebRequest(
     ctx.db,

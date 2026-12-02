@@ -115,7 +115,7 @@ export type ChatMessage = {
 export type Model = (
   messages: ChatMessage[],
   options: { signal: AbortSignal; delta: (text: string) => void; tools?: unknown[] },
-) => Promise<{ text: string; calls: Call[]; reasoning?: string }>;
+) => Promise<{ text: string; calls: Call[]; usage?: ModelUsage; reasoning?: string }>;
 export interface ClientConfig {
   baseUrl: string;
   key: string;
@@ -206,6 +206,7 @@ export function createClient(config: ClientConfig): Model {
         throw new DomainError("model_error");
       }
       const calls = new Map<number, Call>();
+      let usage: ModelUsage | undefined;
       let reasoning = "";
       let text = "",
         finished = false;
@@ -216,6 +217,7 @@ export function createClient(config: ClientConfig): Model {
         const event = chunk.parse(JSON.parse(data));
         if (event.usage != null) {
           const data = profile.usage(event.usage);
+          usage = data;
           config.onUsage?.(data);
         }
         const choice = event.choices[0];
@@ -242,7 +244,7 @@ export function createClient(config: ClientConfig): Model {
       }
       signal.throwIfAborted();
       if (timedOut || !finished) throw new DomainError("model_error");
-      return { text, calls: [...calls.values()], ...(reasoning && { reasoning }) };
+      return { text, ...(usage && {usage}), calls: [...calls.values()], ...(reasoning && { reasoning }) };
     } catch (error) {
       signal.throwIfAborted();
       if (error instanceof DomainError) throw error;

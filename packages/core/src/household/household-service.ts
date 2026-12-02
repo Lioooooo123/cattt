@@ -512,6 +512,19 @@ export class HouseholdService {
           ")) OR json_extract(payload_json,'$.sources[0].id') IN (SELECT id FROM diaries WHERE author_member_id=?)",
         [viewer, viewer, viewer],
       );
+      for (const table of [
+        "ticket_rounds",
+        "ticket_steps",
+        "ticket_run_starts",
+      ])
+        this.db.exec(
+          "DELETE FROM " +
+            table +
+            " WHERE run_id IN (SELECT run_id FROM ticket_runs WHERE ticket_id IN (" +
+            tickets +
+            "))",
+          [viewer, viewer],
+        );
       this.db.exec(
         "DELETE FROM ticket_runs WHERE ticket_id IN (" + tickets + ")",
         [viewer, viewer],

@@ -17,8 +17,10 @@ import { publishCatDiary } from "../storage/cat-diaries";
 import { activeMembers } from "../storage/members";
 import { settings } from "./attention";
 import { wrapUntrusted } from "../web/guard";
+import { parseRef } from "../tools/reads";
 const reportSchema = z.strictObject({
   content: z.string().trim().min(1),
+  refs: z.array(z.string()).optional(),
   diaryDate: z.iso.date().optional(),
 });
 export function readSource(
@@ -65,6 +67,7 @@ export function readSource(
   );
 }
 type Ticket = {
+  id: string;
   creator_member_id: string;
   target_conversation_id: string;
   spec_json: string;
@@ -72,6 +75,25 @@ type Ticket = {
   kind: string;
   status: string;
 };
+// Tool envelopes and their item IDs are constructed locally, independently of the model's citations.
+function toolEvidence(db: SqlDriver, runId: string) {
+  const refs = new Set<string>(),
+    summaries: string[] = [];
+  for (const step of db.query<{ content: string }>(
+    "SELECT content FROM ticket_steps WHERE run_id=? AND role='tool'",
+    [runId],
+  )) {
+    const output = JSON.parse(step.content);
+    const items = (output?.untrusted_web_content ?? output)?.items;
+    if (!Array.isArray(items)) continue;
+    for (const item of items) {
+      refs.add(item.ref);
+      for (const ref of item.related ?? []) refs.add(ref);
+      summaries.push(item.summary);
+    }
+  }
+  return { refs: [...refs], summaries };
+}
 function publicationAllowed(
   db: SqlDriver,
   t: Ticket,
@@ -79,6 +101,7 @@ function publicationAllowed(
   now: number,
   report: z.infer<typeof reportSchema>,
   quota: number,
+  runId?: string,
 ) {
   const spec = z
     .object({
@@ -98,6 +121,26 @@ function publicationAllowed(
     (relay && !refs.length)
   )
     return false;
+  const reportRefs: SourceRef[] = [];
+  const evidence = runId
+    ? toolEvidence(db, runId)
+    : { refs: [], summaries: [] };
+  for (const raw of new Set([...evidence.refs, ...(report.refs ?? [])])) {
+    const ref = parseRef(raw);
+    if (!ref) return false;
+    if (
+      refs.some(
+        (r) =>
+          r.type === ref.type &&
+          r.id === ref.id &&
+          ((ref.type !== "memory" && ref.type !== "diary") ||
+            (r.rev ?? 1) === ref.rev),
+      )
+    )
+      continue;
+    if (relay) return false;
+    reportRefs.push(ref);
+  }
   const sourceView: View = { scope: "dm", viewerMemberId: t.creator_member_id };
   const recipients =
     v.scope === "dm" ? [v.viewerMemberId] : activeMembers(db).map((m) => m.id);
@@ -116,8 +159,30 @@ function publicationAllowed(
       if (used >= quota) return false;
     }
   }
-  if (blocked(report.content, [...topics])) return false;
-  for (const ref of refs) {
+  if (
+    [report.content, ...evidence.summaries].some((text) =>
+      blocked(text, [...topics]),
+    )
+  )
+    return false;
+  for (const ref of [...refs, ...reportRefs]) {
+    if (ref.type === "web" && reportRefs.includes(ref)) {
+      if (relay) return false;
+      const web = db.queryOne<{ content: string }>(
+        `SELECT c.markdown content FROM web_requests q JOIN web_cache c ON c.id=q.cache_id WHERE q.member_id=? AND q.ticket_id=? AND c.id=?
+        UNION ALL SELECT r.url FROM web_results r JOIN web_requests q ON q.id=r.request_id WHERE q.member_id=? AND q.ticket_id=? AND r.ref=?`,
+        [
+          t.creator_member_id,
+          t.id,
+          ref.id,
+          t.creator_member_id,
+          t.id,
+          "web:" + ref.id,
+        ],
+      );
+      if (!web || blocked(web.content, [...topics])) return false;
+      continue;
+    }
     const row = readSource(db, v, ref, now, relay);
     if (
       !row ||
@@ -160,7 +225,8 @@ export function submitWorkflowReport(
         scope: c?.kind ?? "group",
         viewerMemberId: c?.owner_member_id ?? t.creator_member_id,
       };
-    const recipients = c && publicationAllowed(db, t, v, now, report, quota);
+    const recipients =
+      c && publicationAllowed(db, t, v, now, report, quota, runId);
     let published: string | null = null;
     if (c && recipients)
       published = report.diaryDate
@@ -255,6 +321,7 @@ export function workflowSnapshot(
       now,
       { content: spec.content ?? "今天", diaryDate },
       3,
+      runId,
     )
   )
     return null;
@@ -262,7 +329,13 @@ export function workflowSnapshot(
     kind: t.kind,
     instruction: String(spec.content ?? ""),
     facts: refs.map((ref) => {
-      const fact = readSource(db, view, ref, now, t.kind === "relay")!.content.slice(0, 1000);
+      const fact = readSource(
+        db,
+        view,
+        ref,
+        now,
+        t.kind === "relay",
+      )!.content.slice(0, 1000);
       return ref.type === "web" ? JSON.stringify(wrapUntrusted(fact)) : fact;
     }),
   };
@@ -296,4 +369,30 @@ export function publishProactive(
     null,
     null,
   ).id;
+}
+
+export function notifyStalledTicket(
+  db: SqlDriver,
+  clock: Clock,
+  ticketId: string,
+) {
+  const t = db.queryOne<Ticket>("SELECT * FROM tickets WHERE id=?", [ticketId]);
+  if (!t) return;
+  const dm = db.queryOne<{ id: string; kind: "dm"; owner_member_id: string }>(
+    "SELECT c.id,c.kind,c.owner_member_id FROM conversations c JOIN members m ON m.id=c.owner_member_id WHERE m.id=? AND m.left_at IS NULL AND c.kind='dm' AND c.status='active'",
+    [t.creator_member_id],
+  );
+  const content = "这件事我卡住了，要不要换个说法再托付一次？";
+  if (
+    dm &&
+    publicationAllowed(
+      db,
+      { ...t, source_refs_json: "[]" },
+      { scope: "dm", viewerMemberId: t.creator_member_id },
+      clock.now(),
+      { content },
+      3,
+    )
+  )
+    return insertMessage(db, clock, dm, null, content, "done", null, null).id;
 }

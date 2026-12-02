@@ -9,6 +9,12 @@ import {
   shouldPush,
   updateTimezone,
   uuidv7,
+  type Supplement,
+  WorkerRounds,
+  ToolFactory,
+  multiTicket,
+  inspectWorkers,
+  scheduleWatchdog,
   createDeepSeekWebSearch,
   withApiKey,
   destinationIds,
@@ -289,7 +295,10 @@ export class HouseholdDO extends DurableObject<Env> {
       if (run.status !== "waiting_input") throw new DomainError("conflict");
       await (
         await this.env.DELEGATION_WORKFLOW.get(run.run_id)
-      ).sendEvent({ type: "user-supplement", payload });
+      ).sendEvent({
+        type: "user-supplement",
+        payload: { ...payload, round: run.round },
+      });
       return c.json({ ok: true });
     });
     app.patch("/memories/:id", async (c) => {
@@ -617,17 +626,7 @@ export class HouseholdDO extends DurableObject<Env> {
           this.broadcastToScope(owner, event);
         },
         () => this.reconcileAlarm(),
-        createDeepSeekWebSearch({
-          key: async () => {
-            const record = getByokSecretRecord(this.db);
-            if (record?.provider !== "deepseek")
-              throw new DomainError("byok_unauthorized");
-            return withApiKey(this.kek(), record, async (key) => key);
-          },
-          fetcher: this.env.MODEL_TRANSPORT?.fetch.bind(
-            this.env.MODEL_TRANSPORT,
-          ),
-        }),
+        this.webSearch(),
       );
     } catch {
       // runTurn calls finish before rethrowing. Context assembly can also fail
@@ -689,6 +688,7 @@ export class HouseholdDO extends DurableObject<Env> {
         ),
       );
     }
+    await this.reconcileAlarm();
     return id;
   }
   private scheduleDaily(after = Date.now()) {
@@ -718,8 +718,77 @@ export class HouseholdDO extends DurableObject<Env> {
       return true;
     });
   }
-  waiting(runId: string, waiting: boolean, question?: string) {
-    markTicketWaitingInput(this.db, runId, waiting, question);
+  private webSearch() {
+    return createDeepSeekWebSearch({
+      key: async () => {
+        const record = getByokSecretRecord(this.db);
+        if (record?.provider !== "deepseek")
+          throw new DomainError("byok_unauthorized");
+        return withApiKey(this.kek(), record, async (key) => key);
+      },
+      fetcher: this.env.MODEL_TRANSPORT?.fetch.bind(this.env.MODEL_TRANSPORT),
+    });
+  }
+  private workers?: WorkerRounds;
+  workflowMode(runId: string) {
+    const row = this.db.queryOne<{ worker: number; status: string }>(
+      "SELECT (" +
+        multiTicket +
+        ") worker,r.status FROM ticket_runs r JOIN tickets t ON t.id=r.ticket_id WHERE r.run_id=?",
+      [runId],
+    );
+    if (!row || row.status !== "dispatched") return "closed";
+    return row.worker ? "worker" : "single";
+  }
+  workerRound(runId: string, round: number, supplement?: Supplement) {
+    this.workers ??= new WorkerRounds(
+      this.db,
+      clock,
+      this.gateway().model({
+        slot: "smart",
+        purpose: "delegation",
+        thinking: "low",
+        maxOutputTokens: 8192,
+      }),
+      new ToolFactory(this.db, clock, this.webSearch()),
+    );
+    return this.workers.round(runId, round, supplement);
+  }
+  async waiting(
+    runId: string,
+    waiting: boolean,
+    question?: string,
+    followup?: { at: number; note: string },
+    round?: number,
+  ) {
+    const active = this.db.transaction(() => {
+      markTicketWaitingInput(this.db, runId, waiting, question, round);
+      if (!waiting && round)
+        this.db.exec(
+          "UPDATE ticket_runs SET updated_at=? WHERE run_id=? AND status='dispatched'",
+          [clock.now(), runId],
+        );
+      const id = "followup:" + runId + ":" + round;
+      if (!waiting) this.db.exec("DELETE FROM scheduled_jobs WHERE id=?", [id]);
+      const current = this.db.queryOne(
+        "SELECT 1 FROM ticket_runs r JOIN tickets t ON t.id=r.ticket_id WHERE r.run_id=? AND r.status='dispatched' AND t.status=?",
+        [runId, waiting ? "waiting_input" : "running"],
+      );
+      if (waiting && followup && current)
+        this.db.exec(
+          "INSERT OR REPLACE INTO scheduled_jobs VALUES(?,'ticket_followup',?,?,'pending',?,?)",
+          [
+            id,
+            followup.at,
+            JSON.stringify({ runId, content: followup.note, round }),
+            clock.now(),
+            clock.now(),
+          ],
+        );
+      return !!current;
+    });
+    await this.reconcileAlarm();
+    return active;
   }
   async generateReport(
     runId: string,
@@ -753,7 +822,7 @@ export class HouseholdDO extends DurableObject<Env> {
       })
       .parse(JSON.parse(result.text));
   }
-  finishWorkflowFailure(runId: string) {
+  async finishWorkflowFailure(runId: string) {
     this.db.transaction(() => {
       this.db.exec(
         "UPDATE tickets SET status='failed' WHERE status IN ('running','waiting_input') AND id=(SELECT ticket_id FROM ticket_runs WHERE run_id=? AND status='dispatched')",
@@ -764,6 +833,7 @@ export class HouseholdDO extends DurableObject<Env> {
         [runId],
       );
     });
+    await this.reconcileAlarm();
   }
   async refreshProfiles() {
     await refreshProfileCards(
@@ -839,6 +909,7 @@ export class HouseholdDO extends DurableObject<Env> {
     await this.reconcileAlarm();
   }
   private async reconcileAlarm() {
+    scheduleWatchdog(this.db, Date.now());
     const next = reconcileNextAlarmAt(this.db);
     if (next === null) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(next);
@@ -848,9 +919,37 @@ export class HouseholdDO extends DurableObject<Env> {
     this.db.exec(
       "UPDATE scheduled_jobs SET status='pending' WHERE status='dispatched'",
     );
-    const jobs = claimDueJobs(this.db, Date.now());
+    const alarmTime = Date.now();
+    for (const { member, id } of inspectWorkers(this.db, clock)) {
+      this.broadcastToScope(member, { type: "workflow.published", id });
+      if (
+        !this.online().includes(member) &&
+        shouldPush({ db: this.db, now: clock.now(), memberId: member, kind: "system" })
+      )
+        this.ctx.waitUntil(
+          notifyPublished(this.env, [member], id, "团子有新动态"),
+        );
+    }
+    const jobs = claimDueJobs(this.db, alarmTime);
     for (const job of jobs) {
       try {
+        if (job.kind === "watchdog") continue;
+        if (job.kind === "ticket_followup") {
+          const { runId, content, round } = JSON.parse(job.payload_json);
+          const instance = await this.env.DELEGATION_WORKFLOW.get(runId);
+          if (
+            this.db.queryOne(
+              "SELECT 1 FROM tickets t JOIN ticket_runs r ON t.id=r.ticket_id WHERE r.run_id=? AND r.status='dispatched' AND t.status='waiting_input' AND json_extract(t.result_json,'$.round')=?",
+              [runId, round],
+            )
+          )
+            await instance.sendEvent({
+              type: "user-supplement",
+              payload: { content, round, automatic: true },
+            });
+          markJobDone(this.db, job.id, Date.now());
+          continue;
+        }
         if (job.kind === "memory_expire") {
           this.db.transaction(() => {
             markJobDone(this.db, job.id, Date.now());

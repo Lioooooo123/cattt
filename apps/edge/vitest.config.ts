@@ -93,6 +93,18 @@ export default defineConfig({
             });
           },
           MODEL_TRANSPORT: async (request) => {
+            if (new URL(request.url).pathname === "/v1/tools/search")
+              return Response.json({
+                results: [
+                  {
+                    title: "茶花",
+                    url: "https://example.com/tea",
+                    summary: "春季开花",
+                    snippet: "",
+                    date: null,
+                  },
+                ],
+              });
             if (new URL(request.url).pathname === "/v1/tools/fetch") {
               const { url } = (await request.json()) as { url: string };
               if (
@@ -112,6 +124,84 @@ export default defineConfig({
               tools?: { function: { name: string } }[];
             };
             const last = body.messages.at(-1)?.content;
+            if (
+              body.messages[1]?.content.includes("调查茶花") ||
+              body.messages[1]?.content.includes("持续调查")
+            ) {
+              const count = body.messages.filter(
+                (m) => m.role === "tool",
+              ).length;
+              const name = count === 0 ? "recall" : "web_search";
+              const looping = body.messages[1]?.content.includes("持续调查");
+              const call = body.tools && (looping || count < 2);
+              const ref = last?.match(/web:[a-z0-9-]+/)?.[0];
+              const delta = call
+                ? {
+                    reasoning_content: "私有推理",
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "t" + count,
+                        function: {
+                          name: looping ? "save_progress" : name,
+                          arguments: JSON.stringify(
+                            looping ? { note: "已查" } : { query: "茶花" },
+                          ),
+                        },
+                      },
+                    ],
+                  }
+                : {
+                    content: JSON.stringify({
+                      content: "调查完成",
+                      refs: ref ? [ref] : [],
+                    }),
+                  };
+              await new Promise((r) => setTimeout(r, 60));
+              return new Response(
+                "data: " +
+                  JSON.stringify({
+                    choices: [
+                      { delta, finish_reason: call ? "tool_calls" : "stop" },
+                    ],
+                    usage: { prompt_tokens: 8, completion_tokens: 4 },
+                  }) +
+                  "\n\n",
+              );
+            }
+            if (
+              body.messages[1]?.content.includes("安排跟进") &&
+              !body.messages.some(
+                (m) => m.role === "user" && m.content === "九点",
+              )
+            ) {
+              const delta = {
+                content: JSON.stringify({
+                  content: "几点？",
+                  needsSupplement: true,
+                }),
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "follow",
+                    function: {
+                      name: "set_followup",
+                      arguments: JSON.stringify({
+                        at: Date.now() + 60000,
+                        note: "九点",
+                      }),
+                    },
+                  },
+                ],
+              };
+              return new Response(
+                "data: " +
+                  JSON.stringify({
+                    choices: [{ delta, finish_reason: "tool_calls" }],
+                  }) +
+                  "\n\n",
+              );
+            }
             const toolCall =
               last === "请替我建提醒喝水"
                 ? {
@@ -161,9 +251,14 @@ export default defineConfig({
               : body.messages[0]?.content.includes("按托付生成报告")
                 ? [
                     JSON.stringify({
-                      content: "去公园",
-                      needsSupplement:
-                        !body.messages[1]?.content.includes("公园"),
+                      content: body.messages.some(
+                        (m) => m.role === "user" && m.content.includes("公园"),
+                      )
+                        ? "几点去？"
+                        : "去公园",
+                      needsSupplement: !body.messages.some(
+                        (m) => m.role === "user" && m.content.includes("九点"),
+                      ),
                     }),
                   ]
                 : body.messages[0]?.content.includes("短日记")

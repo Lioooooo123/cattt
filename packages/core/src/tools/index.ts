@@ -11,8 +11,42 @@ import { webTools } from "./web";
 import type { Context, Role, Run } from "./spec";
 export type { ToolSpec } from "./spec";
 
-const specs = [...reads, ...ticketTools, ...webTools].sort((a, b) =>
-  a.name.localeCompare(b.name, "en"),
+import { spec } from "./spec";
+const workerTools = [
+  spec(
+    "save_progress",
+    "保存已完成的工作与来源，供后续轮次使用。",
+    z.strictObject({ note: z.string().trim().min(1).max(500) }),
+    (ctx, { note }) => {
+      ctx.run.saveProgress!(note);
+      return { ok: true };
+    },
+    {
+      roles: ["worker"],
+      effect: "internal_write",
+      available: (ctx) => !!ctx.run.saveProgress,
+    },
+  ),
+  spec(
+    "set_followup",
+    "请求补充时设置自动补充时间（Unix 毫秒）及内容。",
+    z.strictObject({
+      at: z.number().int().positive(),
+      note: z.string().trim().min(1).max(500),
+    }),
+    (ctx, { at, note }) =>
+      ctx.run.setFollowup!(at, note)
+        ? { ok: true }
+        : { error: "仅在等待补充时有效" },
+    {
+      roles: ["worker"],
+      effect: "internal_write",
+      available: (ctx) => !!ctx.run.setFollowup,
+    },
+  ),
+];
+const specs = [...workerTools, ...reads, ...ticketTools, ...webTools].sort(
+  (a, b) => a.name.localeCompare(b.name, "en"),
 );
 export class ToolFactory {
   constructor(

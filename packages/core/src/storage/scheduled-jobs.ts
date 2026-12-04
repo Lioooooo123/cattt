@@ -2,6 +2,7 @@ import type { SqlDriver } from "./driver";
 export type ScheduledJob = {
   id: string;
   kind:
+    | "proactive_checkin"
     | "watchdog"
     | "ticket_followup"
     | "ticket_due"

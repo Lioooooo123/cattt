@@ -83,6 +83,7 @@ import {
 import { setProactive } from "../src/household/attention";
 cases["一天五次伴侣动作，团子最多主动开口一次"] = async () => {
   const { db, clock, dm } = scenario();
+  clock.time = 7200000;
   setProactive(db, clock.now(), "B", true);
   for (let i = 0; i < 5; i++)
     recordPartnerAction(db, clock, {

@@ -207,11 +207,13 @@
 
 ## 7. Event inbox、两段过滤与 outbox 节奏
 
+2026-12-04 实现更新：除伴侣动作外，授权日记按修订号给作者本人生成事件；开启主动联系后，按成员本地时间每天 10:30 生成巡检事件。夜间待研判事件延至本地 09:05。每位接收者独立使用自己的单聊可见上下文，伴侣日记事件仅提示写过日记。家庭猫日记按首位活跃成员的本地 21:00 安排。成员可通过 `GET /inbox/status` 查看自己的下次巡检、当天计数和最近五次决定。
+
 ### 7.1 `agent_events` 表与唤醒
 
 `agent_events(id, source, dedupe_key UNIQUE, member_id, payload_json, status(pending|processing|done|dropped), batch_id, created_at, processed_at)`。
 
-**只收被动事件**。本轮事件源只有一个：`partner_action`（伴侣在院子里的动作、伴侣写了授权给团子的日记），由 DO 在现有写路径事务内写入。以下**不进** inbox：用户聊天消息（直接驱动 Router）、用户补充（同步路由直投 Workflow，保留现有 409 校验）、事项汇报（Workflow 直调 `submitWorkflowReport`）、到点提醒（现有 `ticket_due`）。
+**只收被动事件**。初版事件源只有一个：`partner_action`（伴侣在院子里的动作、伴侣写了授权给团子的日记），由 DO 在现有写路径事务内写入。以下**不进** inbox：用户聊天消息（直接驱动 Router）、用户补充（同步路由直投 Workflow，保留现有 409 校验）、事项汇报（Workflow 直调 `submitWorkflowReport`）、到点提醒（现有 `ticket_due`）。
 
 唤醒复用现有作业机制：写入事件时在同一事务里 upsert `scheduled_jobs` 的 `triage_debounce` 作业（`id='triage'`，`run_at = min(现值, now + 60s)`，与 `extract_debounce` 同模式），从而自动进入 `reconcileNextAlarmAt`。`alarm()` 不调用模型，只把作业派发给新的 `TriageWorkflow`。
 

@@ -4,7 +4,11 @@ export async function notifyPublished(
   env: Env,
   recipients: string[],
   entityId: string,
-  alert?: "团子有新动态" | "约定时间到了" | "团子写好了今天的日记",
+  route?: {
+    kind: "proactive" | "cat_diary" | "report" | "reminder";
+    conversationId: string;
+    preview?: string;
+  },
 ) {
   const {
     APNS_PRIVATE_KEY: pem,
@@ -13,6 +17,17 @@ export async function notifyPublished(
     APNS_TOPIC: topic,
   } = env;
   if (!pem || !iss || !kid || !topic) return;
+  const alert =
+    route &&
+    (Array.from(route.preview?.trim() ?? "")
+      .slice(0, 60)
+      .join("") ||
+      {
+        reminder: "约定时间到了",
+        cat_diary: "团子写好了今天的日记",
+        report: "团子有新动态",
+        proactive: "团子给你留了句话",
+      }[route.kind]);
   const raw = Uint8Array.from(
     atob(pem.replace(/-----[^-]+-----|\s/g, "")),
     (c) => c.charCodeAt(0),
@@ -65,6 +80,10 @@ export async function notifyPublished(
               ? { alert: { title: "团子", body: alert } }
               : { "content-available": 1 },
             entityId,
+            ...(route && {
+              conversationId: route.conversationId,
+              kind: route.kind,
+            }),
           }),
         },
       ).catch(() => undefined); // 离线设备仍可通过增量同步读取结果。

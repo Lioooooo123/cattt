@@ -63,7 +63,7 @@ CATTT_STAGE=staging CATTT_D1_ID=<staging-uuid> pnpm exec cf deploy --profile cat
 
 推送需要 `APNS_TEAM_ID`、`APNS_KEY_ID`、`APNS_PRIVATE_KEY`（完整 `.p8` PEM 私钥）和 `APNS_TOPIC`（应用 Bundle ID）。设备注册时区分 `sandbox` 与 `production`。
 
-两人群聊建立且配置 BYOK 后，每天 21:00 UTC 触发一次猫日记。用量与后台预算按 UTC 自然日计算。预设模型可以覆盖，`custom` 需明确填写 `baseUrl`、`smart`、`fast`。
+两人群聊建立且配置 BYOK 后，按家庭首位活跃成员的本地时间，每天 21:00 触发一次猫日记；未上报时区时采用 Asia/Shanghai。开启主动联系的成员在本地 10:30 生成每日巡检事件，可用 `GET /inbox/status` 查看本人计数与最近研判。用量与后台预算按 UTC 自然日计算。预设模型可以覆盖，`custom` 需明确填写 `baseUrl`、`smart`、`fast`。
 
 ## 模型评测
 

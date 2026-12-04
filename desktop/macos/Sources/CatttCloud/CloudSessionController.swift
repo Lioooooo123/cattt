@@ -1,5 +1,6 @@
 import CatttCore
 import SwiftUI
+import UserNotifications
 
 @MainActor public final class CloudSessionController: ObservableObject {
   public let baseURL: URL
@@ -36,6 +37,15 @@ import SwiftUI
     self.baseURL = baseURL
     self.endpointKey = CloudEndpointKey.canonical(baseURL)
     session = try CloudSession(baseURL: baseURL, path: path, tokens: tokens, session: transport)
+    session.onWorkflowPublished = { id in
+      guard Bundle.main.bundleIdentifier != nil, Bundle.main.bundleURL.pathExtension == "app",
+            NSApp?.isActive == false else { return }
+      let content = UNMutableNotificationContent()
+      content.title = "团子"
+      content.body = "小院里有一条新消息"
+      let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
+      Task { try? await UNUserNotificationCenter.current().add(request) }
+    }
     session.changed = { [weak self] in self?.objectWillChange.send() }
   }
   public var rooms: [(id: String, title: String, isGroup: Bool)] {
@@ -136,6 +146,9 @@ import SwiftUI
       throw error
     }
     try await session.connect()
+    if Bundle.main.bundleIdentifier != nil, Bundle.main.bundleURL.pathExtension == "app" {
+      _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+    }
     try? await session.refreshTickets()
   }
   public func create() async throws {

@@ -4,7 +4,7 @@ import { DomainError, type Memory } from "../types";
 import { assertViewer } from "../context/visibility";
 import { retire } from "../memory/pipeline";
 import { appendEvent } from "../sync";
-import { recordForPartner } from "../household/triage";
+import { recordInboxEvent, recordForPartner } from "../household/triage";
 export function saveDiary(
   db: SqlDriver,
   clock: Clock,
@@ -75,6 +75,12 @@ export function saveDiary(
     );
     if (authorized) {
       const source = { type: "diary", id, rev: authorized.rev };
+      recordInboxEvent(db, clock, {
+        memberId: owner,
+        source: "diary_shared",
+        dedupeKey: `diary_self:${id}:rev:${source.rev}`,
+        payload: { ...source, self: true },
+      });
       recordForPartner(
         db,
         clock,

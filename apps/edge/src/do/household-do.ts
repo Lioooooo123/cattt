@@ -3,6 +3,13 @@ import { Hono } from "hono";
 import { z } from "zod";
 import {
   claimTriage,
+  fireCheckin,
+  inboxStatus,
+  scheduleCheckin,
+  nextLocalTime,
+  localAppointment,
+  localDay,
+  reconcileTriage,
   recordForPartner,
   settings,
   setProactive,
@@ -129,7 +136,8 @@ export class HouseholdDO extends DurableObject<Env> {
     this.db.exec(
       "CREATE TABLE IF NOT EXISTS extracted_sources(id TEXT PRIMARY KEY)",
     );
-    if (this.scheduleDaily())
+    this.scheduleDaily();
+    if (reconcileNextAlarmAt(this.db) !== null)
       this.ctx.blockConcurrencyWhile(() => this.reconcileAlarm());
     const app = this.routes;
     app.onError((e, c) => {
@@ -153,10 +161,19 @@ export class HouseholdDO extends DurableObject<Env> {
     app.use("*", async (c, next) => {
       const member = c.req.header("x-member") ?? "";
       assertViewer(this.db, { viewerMemberId: member, scope: "dm" });
-      updateTimezone(this.db, clock.now(), member, c.req.header("X-Timezone"));
+      if (
+        updateTimezone(this.db, clock.now(), member, c.req.header("X-Timezone"))
+      ) {
+        this.scheduleDaily();
+        reconcileTriage(this.db, clock);
+        await this.reconcileAlarm();
+      }
       c.set("member", member);
       await next();
     });
+    app.get("/inbox/status", (c) =>
+      c.json(inboxStatus(this.db, c.var.member, clock.now())),
+    );
     app.get("/settings", (c) =>
       c.json({
         allowProactive: !!settings(this.db, c.var.member)?.allow_proactive,
@@ -170,6 +187,7 @@ export class HouseholdDO extends DurableObject<Env> {
         assertViewer(this.db, { viewerMemberId: c.var.member, scope: "dm" });
         setProactive(this.db, clock.now(), c.var.member, body.allowProactive);
       });
+      await this.reconcileAlarm();
       return c.json(body);
     });
     app.get("/bootstrap", (c) => c.json(this.service.bootstrap(c.var.member)));
@@ -219,7 +237,7 @@ export class HouseholdDO extends DurableObject<Env> {
       )
         this.ctx.waitUntil(this.drive(result.turnId, id));
       if (this.owner(id) === null && !result.duplicate) {
-        const online = this.online();
+        const online = this.foregroundOnline();
         const recipients = this.db
           .query<{ id: string }>(
             "SELECT id FROM members WHERE left_at IS NULL AND id!=?",
@@ -364,7 +382,10 @@ export class HouseholdDO extends DurableObject<Env> {
     );
     app.get("/byok", (c) => c.json(getByokPublicView(this.db, c.var.member)));
     app.get("/yard", (c) =>
-      c.json({ intent: this.advance(false), members: this.online("yard") }),
+      c.json({
+        intent: this.advance(false),
+        members: this.foregroundOnline("yard"),
+      }),
     );
     app.post("/yard/action", async (c) => {
       const action = z
@@ -523,14 +544,14 @@ export class HouseholdDO extends DurableObject<Env> {
     }
     this.presence();
   }
-  private online(scene?: string) {
+  private foregroundOnline(scene?: string) {
     return [
       ...new Set(
         this.ctx
           .getWebSockets()
           .filter((w) => w.readyState === WebSocket.OPEN)
           .map((w) => w.deserializeAttachment() as Attachment)
-          .filter((a) => !scene || a.scene === scene)
+          .filter((a) => a.scene !== "away" && (!scene || a.scene === scene))
           .map((a) => a.memberId),
       ),
     ];
@@ -604,6 +625,7 @@ export class HouseholdDO extends DurableObject<Env> {
       if ((ws.deserializeAttachment() as Attachment).memberId === member)
         ws.close(1000, "已退院");
     this.presence();
+    this.scheduleDaily();
     await this.reconcileAlarm();
   }
   private gateway() {
@@ -689,7 +711,7 @@ export class HouseholdDO extends DurableObject<Env> {
           this.env,
           (JSON.parse(r.report_json).recipients as string[]).filter(
             (memberId) =>
-              !this.online().includes(memberId) &&
+              !this.foregroundOnline().includes(memberId) &&
               (!diary || !!settings(this.db, memberId)?.allow_proactive) &&
               shouldPush({
                 db: this.db,
@@ -704,29 +726,66 @@ export class HouseholdDO extends DurableObject<Env> {
               }),
           ),
           id,
-          typeof report === "object" && report && "diaryDate" in report
-            ? "团子写好了今天的日记"
-            : r.kind === "reminder"
-              ? "约定时间到了"
-              : "团子有新动态",
+          {
+            conversationId: r.target_conversation_id,
+            kind: diary
+              ? "cat_diary"
+              : r.kind === "reminder"
+                ? "reminder"
+                : "report",
+            preview:
+              diary && "content" in report && typeof report.content === "string"
+                ? report.content
+                : undefined,
+          },
         ),
       );
     }
     await this.reconcileAlarm();
     return id;
   }
+  private diaryTimezone() {
+    const member = this.db.queryOne<{ id: string }>(
+      "SELECT id FROM members WHERE left_at IS NULL ORDER BY joined_at,id LIMIT 1",
+    );
+    return (member && settings(this.db, member.id)?.tz) || "Asia/Shanghai";
+  }
   private scheduleDaily(after = Date.now()) {
+    for (const m of this.db.query<{ member_id: string }>(
+      "SELECT member_id FROM member_settings WHERE allow_proactive=1",
+    ))
+      scheduleCheckin(this.db, m.member_id, Date.now());
     if (!getByokSecretRecord(this.db)) return;
     const group = this.db.queryOne<{ id: string; creator: string }>(
       "SELECT c.id,(SELECT id FROM members WHERE left_at IS NULL ORDER BY joined_at,id LIMIT 1) creator FROM conversations c WHERE kind='group' AND status='active'",
     );
     if (!group) return;
-    const due = Math.floor(after / 86400000) * 86400000 + 21 * 3600000;
-    const at = due > after ? due : due + 86400000;
-    const diaryDate = new Date(at).toISOString().slice(0, 10);
+    const tz = this.diaryTimezone();
+    const at = nextLocalTime(after, tz, 21, 0);
+    const diaryDate = localDay({
+      db: this.db,
+      memberId: group.creator,
+      now: at,
+    }).day;
     const id = "daily:" + group.id + ":" + diaryDate,
       now = Date.now();
     return this.db.transaction(() => {
+      const pending = this.db.queryOne<{ id: string; run_at: number }>(
+        "SELECT id,run_at FROM scheduled_jobs WHERE kind='daily_cat_diary' AND status='pending' ORDER BY run_at LIMIT 1",
+      );
+      if (pending) {
+        if (
+          pending.run_at > now &&
+          (pending.id !== id || pending.run_at !== at) &&
+          (pending.id === id ||
+            !this.db.queryOne("SELECT 1 FROM scheduled_jobs WHERE id=?", [id]))
+        )
+          this.db.exec(
+            "UPDATE scheduled_jobs SET id=?,run_at=?,payload_json=json_set(payload_json,'$.diaryDate',?),updated_at=? WHERE id=?",
+            [id, at, diaryDate, now, pending.id],
+          );
+        return;
+      }
       if (this.db.queryOne("SELECT id FROM scheduled_jobs WHERE id=?", [id]))
         return;
       const runId = dispatchTicket(this.db, clock, {
@@ -918,8 +977,9 @@ export class HouseholdDO extends DurableObject<Env> {
     });
     await this.reconcileAlarm();
   }
-  claimTriage(batchId: string) {
+  async claimTriage(batchId: string) {
     claimTriage(this.db, clock, batchId);
+    await this.reconcileAlarm();
     return batchId;
   }
   async triage(batchId: string) {
@@ -927,12 +987,24 @@ export class HouseholdDO extends DurableObject<Env> {
     for (const { memberId, id } of published) {
       this.broadcastToScope(memberId, { type: "workflow.published", id });
       if (
-        !this.online().includes(memberId) &&
+        !this.foregroundOnline().includes(memberId) &&
         shouldPush({ db: this.db, now: clock.now(), memberId, kind: "speak" })
       )
-        this.ctx.waitUntil(notifyPublished(this.env, [memberId], id, "团子有新动态"));
+        this.ctx.waitUntil(
+          notifyPublished(this.env, [memberId], id, {
+            kind: "proactive",
+            conversationId: this.messageConversation(id),
+            preview: "团子在小院里给你留了句话",
+          }),
+        );
     }
     await this.reconcileAlarm();
+  }
+  private messageConversation(id: string) {
+    return this.db.queryOne<{ conversation_id: string }>(
+      "SELECT conversation_id FROM messages WHERE id=?",
+      [id],
+    )!.conversation_id;
   }
   private async reconcileAlarm() {
     scheduleWatchdog(this.db, Date.now());
@@ -949,16 +1021,28 @@ export class HouseholdDO extends DurableObject<Env> {
     for (const { member, id } of inspectWorkers(this.db, clock)) {
       this.broadcastToScope(member, { type: "workflow.published", id });
       if (
-        !this.online().includes(member) &&
-        shouldPush({ db: this.db, now: clock.now(), memberId: member, kind: "system" })
+        !this.foregroundOnline().includes(member) &&
+        shouldPush({
+          db: this.db,
+          now: clock.now(),
+          memberId: member,
+          kind: "system",
+        })
       )
         this.ctx.waitUntil(
-          notifyPublished(this.env, [member], id, "团子有新动态"),
+          notifyPublished(this.env, [member], id, {
+            kind: "report",
+            conversationId: this.messageConversation(id),
+          }),
         );
     }
     const jobs = claimDueJobs(this.db, alarmTime);
     for (const job of jobs) {
       try {
+        if (job.kind === "proactive_checkin") {
+          fireCheckin(this.db, clock, JSON.parse(job.payload_json).memberId);
+          continue;
+        }
         if (job.kind === "watchdog") continue;
         if (job.kind === "ticket_followup") {
           const { runId, content, round } = JSON.parse(job.payload_json);
@@ -1005,7 +1089,11 @@ export class HouseholdDO extends DurableObject<Env> {
                 : this.env.DAILY_CAT_DIARY_WORKFLOW;
         if (job.kind === "daily_cat_diary")
           this.scheduleDaily(
-            Math.max(Date.now(), Date.parse(data.diaryDate + "T21:00:00Z")),
+            Math.max(
+              Date.now(),
+              job.run_at,
+              localAppointment(data.diaryDate!, this.diaryTimezone(), 21, 0),
+            ),
           );
         await workflow.createBatch([{ id: runId, params }]);
         this.db.exec(

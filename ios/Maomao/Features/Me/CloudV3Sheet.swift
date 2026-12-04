@@ -37,7 +37,10 @@ struct CloudV3Sheet: View {
                         defer { savingProactive = false }
                         do {
                             let value = try await bridge.session.api.setProactive(!current)
-                            if store.cloudV3 === bridge { proactive = value.allowProactive }
+                            if store.cloudV3 === bridge {
+                                proactive = value.allowProactive
+                                if proactive == true { await store.syncCloudV3Push(bridge) }
+                            }
                         } catch { store.backendStatus = "主动联系设置保存失败" }
                     }
                 } label: {

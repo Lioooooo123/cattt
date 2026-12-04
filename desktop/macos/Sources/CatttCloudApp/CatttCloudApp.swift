@@ -79,6 +79,12 @@ struct CatttCloudApp: App {
           controller: controller, deviceId: root.deviceId,
           onSwitchServerURL: { root.switchServer(to: $0) }
         )
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+          Task { try? await controller.setScene(.away) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+          Task { try? await controller.setScene(.yard) }
+        }
         .id(controller.endpointKey)
         .frame(minWidth: 780, minHeight: 580)
       } else {

@@ -71,7 +71,21 @@ export default defineConfig({
               ));
             const payload = (await req.json()) as {
               aps: Record<string, unknown>;
+              conversationId?: string;
+              kind?: string;
+              entityId?: string;
             };
+            if (
+              valid &&
+              req.headers.get("apns-push-type") === "alert" &&
+              payload.entityId &&
+              payload.conversationId &&
+              ((req.url.endsWith("d".repeat(64)) &&
+                payload.kind === "cat_diary") ||
+                (req.url.endsWith("e".repeat(64)) &&
+                  payload.kind === "proactive"))
+            )
+              return new Response(null, { status: 410 });
             if (
               valid &&
               req.headers.get("apns-push-type") === "alert" &&

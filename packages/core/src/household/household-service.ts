@@ -496,6 +496,7 @@ export class HouseholdService {
         "DELETE FROM agent_events WHERE member_id=? OR json_extract(payload_json,'$.actor')=?",
         [viewer, viewer],
       );
+      this.db.exec("DELETE FROM scheduled_jobs WHERE id=?", ["checkin:"+viewer]);
       this.db.exec("DELETE FROM member_settings WHERE member_id=?", [viewer]);
       this.db.exec("DELETE FROM attention_daily WHERE member_id=?", [viewer]);
       deleteMemberWebData(this.db, viewer);

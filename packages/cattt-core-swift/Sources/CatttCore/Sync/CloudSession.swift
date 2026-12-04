@@ -9,6 +9,7 @@ import Foundation
   public private(set) var pendingOps: [PendingOp] = []
   public private(set) var exhaustedHistory: Set<String> = []
   public private(set) var stream = TurnStreamAccumulator()
+  public var onWorkflowPublished: ((String) -> Void)?
   public var changed: (() -> Void)?
   public var projectYard: ((YardIntent) async throws -> Void)?
   public private(set) var snapshot: LocalSnapshot?
@@ -307,6 +308,7 @@ import Foundation
     {
       scheduleRealtimeSync(generation: generation)
     }
+    if event.type == "workflow.published", let id = event.id { onWorkflowPublished?(id) }
     if ["workflow.published", "turn.done", "turn.cancelled", "turn.failed"].contains(event.type) {
       streamVersion &+= 1
       deltaNotifyTask?.cancel()
@@ -542,6 +544,9 @@ import Foundation
     await realtime.stop()
     await sync.stop()
     await sync.resetPaging()
+    #if os(iOS)
+    _ = try? await api.unregisterPush()
+    #endif
     if leaving {
       _ = try await api.leave()
       try await api.auth.clear()

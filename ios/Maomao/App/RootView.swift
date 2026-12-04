@@ -143,8 +143,9 @@ struct RootView: View {
                 chat.changes.refresh()
             }
         } else if store.backend.isCloudV3 {
+            store.syncCloudV3Scene(away: scenePhase != .active)
             guard scenePhase == .active else { return }
-            store.syncCloudV3Scene()
+            store.resolveCloudV3Push()
             store.syncCloudV3Diaries()
         } else if scenePhase == .active {
             store.reprobePairedHost(foreground: true)

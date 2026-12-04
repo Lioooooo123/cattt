@@ -1,5 +1,6 @@
 import CatttCore
-import Foundation
+import UIKit
+import UserNotifications
 
 extension AppStore {
     private static let cloudV3DeviceIDKey = "maomao.cloudV3.deviceId"
@@ -107,6 +108,9 @@ extension AppStore {
                     guard self.cloudV3 === bridge else { return }
                     self.applyCloudV3Snapshot(from: bridge)
                     self.syncCloudV3Scene()
+                    self.resolveCloudV3Push()
+                    await self.syncCloudV3Push(bridge)
+                    guard self.cloudV3 === bridge else { return }
                     self.fetchCloudV3ByokStatus()
                     self.backendStatus = "云端小院已连接"
                 } catch CloudError.forbidden {
@@ -232,11 +236,15 @@ extension AppStore {
                     guard self.cloudV3 === bridge else { return }
                     self.applyCloudV3Snapshot(from: bridge)
                     self.syncCloudV3Scene()
+                    self.resolveCloudV3Push()
+                    await self.syncCloudV3Push(bridge)
+                    guard self.cloudV3 === bridge else { return }
                     self.fetchCloudV3ByokStatus()
                     self.backendStatus = "云端小院已连接"
                 } catch CloudError.forbidden {
                     guard self.cloudV3 === bridge else { return }
                     self.backendStatus = "登录成功 · 请创建或加入小院"
+                    await self.syncCloudV3Push(bridge)
                 }
             } catch let error as CloudError {
                 guard self.cloudV3 === bridge else { return }
@@ -258,6 +266,9 @@ extension AppStore {
                 guard self.cloudV3 === bridge else { return }
                 self.applyCloudV3Snapshot(from: bridge)
                 self.syncCloudV3Scene()
+                self.resolveCloudV3Push()
+                await self.syncCloudV3Push(bridge)
+                guard self.cloudV3 === bridge else { return }
                 self.backendStatus = "小院已创建并连接"
             } catch let error as CloudError {
                 guard self.cloudV3 === bridge else { return }
@@ -281,6 +292,9 @@ extension AppStore {
                 guard self.cloudV3 === bridge else { return }
                 self.applyCloudV3Snapshot(from: bridge)
                 self.syncCloudV3Scene()
+                self.resolveCloudV3Push()
+                await self.syncCloudV3Push(bridge)
+                guard self.cloudV3 === bridge else { return }
                 self.backendStatus = "已加入小院"
             } catch let error as CloudError {
                 guard self.cloudV3 === bridge else { return }
@@ -668,9 +682,49 @@ extension AppStore {
         }
     }
 
-    func syncCloudV3Scene() {
+    func syncCloudV3Push(_ bridge: CloudV3Bridge) async {
+        guard cloudV3 === bridge, bridge.session.signedIn else { return }
+        let center = UNUserNotificationCenter.current()
+        let status = await center.notificationSettings().authorizationStatus
+        guard cloudV3 === bridge else { return }
+        if status == .notDetermined {
+            guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
+        } else if status == .denied {
+            _ = try? await bridge.session.api.unregisterPush()
+            return
+        }
+        guard cloudV3 === bridge, bridge.session.signedIn else { return }
+        guard let token = NotificationBridge.token else {
+            UIApplication.shared.registerForRemoteNotifications()
+            return
+        }
+        #if DEBUG
+        let environment = "sandbox"
+        #else
+        let environment = "production"
+        #endif
+        _ = try? await bridge.session.api.registerPush(token: token, environment: environment, platform: "ios")
+    }
+
+    func resolveCloudV3Push() {
+        guard let id = NotificationBridge.pendingCloudConversation, let bridge = cloudV3,
+              bridge.session.signedIn else { return }
+        Task {
+            do { try await bridge.session.refresh() } catch { return }
+            guard cloudV3 === bridge, NotificationBridge.pendingCloudConversation == id else { return }
+            NotificationBridge.pendingCloudConversation = nil
+            guard cloudV3Conversations.contains(where: { $0.id == id }) else { return }
+            showsCloudV3Connect = false
+            showsMe = false
+            mailboxOpen = false
+            switchCloudV3Conversation(id)
+            screen = .chat
+        }
+    }
+
+    func syncCloudV3Scene(away: Bool = false) {
         guard let bridge = cloudV3, bridge.session.signedIn, !bridge.session.needsHousehold else { return }
-        let target: CatttCore.Scene = screen == .chat ? .chat : .yard
+        let target: CatttCore.Scene = away || UIApplication.shared.applicationState != .active ? .away : (screen == .chat ? .chat : .yard)
         Task { @MainActor [weak self, weak bridge] in
             guard let self, let bridge, self.cloudV3 === bridge else { return }
             try? await bridge.setScene(target)

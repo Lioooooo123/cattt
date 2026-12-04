@@ -85,6 +85,10 @@ async function home() {
     stub: env.HOUSEHOLDS.getByName(householdId),
   };
 }
+function activeZone() {
+  const offset = new Date().getUTCHours() - 12;
+  return offset === 0 ? "UTC" : "Etc/GMT" + (offset > 0 ? "+" : "") + offset;
+}
 const key = "sk-integration-secret-1234";
 const config = {
   key,
@@ -616,9 +620,7 @@ it("托付模型请求补充后按成员权限续跑", async () => {
 });
 it("离线群聊通知携带有效 ES256 签名，APNs 410 清理设备", async () => {
   const h = await home();
-  const offset = new Date().getUTCHours() - 12;
-  const noonZone =
-    offset === 0 ? "UTC" : "Etc/GMT" + (offset > 0 ? "+" : "") + offset;
+  const noonZone = activeZone();
   await json(
     api("settings", h.b.accessToken, undefined, "GET", {
       "X-Timezone": noonZone,
@@ -690,6 +692,33 @@ it("猫日记时间轮从共享事实生成、发布、续排并结算 Fast 用�
   const h = await home(),
     token = h.a.accessToken;
   await json(api("byok", token, config, "PUT"));
+  const zone = activeZone();
+  await json(
+    api("settings", token, { allowProactive: true }, "PUT", {
+      "X-Timezone": zone,
+    }),
+  );
+  await json(
+    api(
+      "devices/push-token",
+      token,
+      { apnsToken: "d".repeat(64), environment: "sandbox" },
+      "PUT",
+    ),
+  );
+  const scheduled = await runInDurableObject(h.stub, (_, s) =>
+    s.storage.sql
+      .exec<{ run_at: number; day: string }>(
+        "SELECT run_at,json_extract(payload_json,'$.diaryDate') day FROM scheduled_jobs WHERE kind='daily_cat_diary' AND status='pending'",
+      )
+      .one(),
+  );
+  expect(
+    new Date(scheduled.run_at).toLocaleTimeString("en-GB", { timeZone: zone }),
+  ).toBe("21:00:00");
+  expect(
+    new Date(scheduled.run_at).toLocaleDateString("en-CA", { timeZone: zone }),
+  ).toBe(scheduled.day);
   await runInDurableObject(h.stub, (_, s) => {
     s.storage.sql.exec(
       "UPDATE scheduled_jobs SET run_at=1 WHERE kind='daily_cat_diary'",
@@ -705,6 +734,13 @@ it("猫日记时间轮从共享事实生成、发布、续排并结算 Fast 用�
       { timeout: 10000 },
     )
     .toEqual([{ summary: "今天和大家一起看了薄荷。" }]);
+  await expect
+    .poll(() =>
+      env.DB.prepare("SELECT user_id FROM device_push_tokens WHERE user_id=?")
+        .bind(h.a.userId)
+        .first(),
+    )
+    .toBeNull();
   const bill = await json<{
     rows: {
       category: string;
@@ -1391,12 +1427,12 @@ it("伴侣动作经 Alarm 和 Fast 研判发布到接收者单聊，重放不重
   );
   await json(
     api("settings", h.b.accessToken, { allowProactive: true }, "PUT", {
-      "X-Timezone": "Europe/Paris",
+      "X-Timezone": activeZone(),
     }),
   );
   expect(
     await rows("SELECT tz FROM member_settings WHERE allow_proactive=1"),
-  ).toEqual([{ tz: "Europe/Paris" }]);
+  ).toEqual([{ tz: activeZone() }]);
   await json(api("byok", h.a.accessToken, config, "PUT"));
   await act();
   await rows("UPDATE scheduled_jobs SET run_at=1 WHERE id='triage'");
@@ -1661,4 +1697,54 @@ it("院子动作按 Idempotency-Key 重放时不重复推进状态与伴侣事�
   });
   expect(reused.status).toBe(409);
   expect(await rows("SELECT value_json FROM soul_state")).toEqual(before);
+});
+
+it("白天巡检经 Alarm 与 Workflow 向后台在线的成员发送有路由的通知", async () => {
+  const h = await home(),
+    token = h.a.accessToken;
+  await json(
+    api("settings", token, { allowProactive: true }, "PUT", {
+      "X-Timezone": activeZone(),
+    }),
+  );
+  await json(api("byok", token, config, "PUT"));
+  await json(
+    api(
+      "devices/push-token",
+      token,
+      { apnsToken: "e".repeat(64), environment: "sandbox" },
+      "PUT",
+    ),
+  );
+  const { socket, events } = await ws(token);
+  socket.send(JSON.stringify({ scene: "away" }));
+  await expect.poll(() => JSON.stringify(events)).toContain('"scene":"away"');
+  const due = (id: string) =>
+    runInDurableObject(h.stub, (_, s) => {
+      s.storage.sql.exec("UPDATE scheduled_jobs SET run_at=1 WHERE id=?", id);
+    });
+  await due("checkin:" + h.a.userId);
+  await runDurableObjectAlarm(h.stub);
+  expect(await json(api("inbox/status", token))).toMatchObject({
+    allowProactive: true,
+    pendingEvents: 1,
+  });
+  await due("triage");
+  await runDurableObjectAlarm(h.stub);
+  await expect
+    .poll(
+      () =>
+        env.DB.prepare("SELECT user_id FROM device_push_tokens WHERE user_id=?")
+          .bind(h.a.userId)
+          .first(),
+      { timeout: 10000 },
+    )
+    .toBeNull();
+  expect(await json(api("inbox/status", token))).toMatchObject({
+    todaySpeaks: 1,
+    todayPushes: 1,
+    pendingEvents: 0,
+    recentDecisions: [{ source: "daily_checkin", decision: "speak" }],
+  });
+  socket.close();
 });

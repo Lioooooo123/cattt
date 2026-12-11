@@ -41,7 +41,7 @@ Cattt 是支持双人协作的 Personal Agent，以 3D 猫咪“团子”承接�
 # 本机能跑的全部检查（仓库规范 + 跨端规则 + iOS 逻辑 + 网页 + core + edge workerd + Swift）
 sh tools/check_all.sh
 
-# 云端核心引擎（类型检查 + 单测 + 5 项离线红线 Eval）
+# 云端核心引擎（类型检查 + 单测 + 120 项离线 Eval）
 (cd packages/core && bun install --frozen-lockfile && bun run typecheck && bun test && bun run eval)
 
 # Cloudflare 边缘服务（类型检查 + 本地真实 workerd 集成测试）
@@ -55,6 +55,8 @@ CATTT_CLOUD_URL=http://127.0.0.1:8787 swift run --package-path desktop/macos Cat
 # 3D 小院展示页
 pnpm --dir web install --frozen-lockfile && pnpm --dir web dev
 ```
+
+[核心评测集](packages/core/eval/README.md)涵盖记忆、工具调用、隐私和生活提醒，支持按用例重跑与基线对比。
 
 Cloudflare 生产资源创建、D1 迁移、Secrets 注入与真实模型 `--mode live` 评测见 [apps/edge/README.md](apps/edge/README.md)。
 

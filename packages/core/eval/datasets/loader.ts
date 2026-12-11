@@ -1,10 +1,12 @@
 import { readFileSync } from "node:fs";
-import { createClient, type Model } from "../../src/agent/llm-client";
+import { trackModel } from "../live-model";
+import { checkTicket } from "../ticket-scorer";
 import { ContextAssembler } from "../../src/context/assembler";
 import { HouseholdService } from "../../src/household/household-service";
 import { applyExtraction, type Evidence } from "../../src/memory/pipeline";
 import { recall } from "../../src/memory/recall";
 import { BunSqliteDriver } from "../../src/storage/bun-sqlite";
+import { insertMessage } from "../../src/storage/messages";
 import { applyHouseholdMigrations } from "../../src/storage/migrations";
 import { ToolFactory } from "../../src/tools";
 import type { View } from "../../src/types";
@@ -14,7 +16,6 @@ import {
   type CaseMetrics,
   type EvalCase,
   type EvalMode,
-  type LiveConfig,
   type ScorerResult,
   type TokenUsage,
 } from "../types";
@@ -24,12 +25,16 @@ const DAY_MS = 86_400_000;
 
 export function parseBenchmarkJsonl(text: string): BenchmarkCase[] {
   const items: BenchmarkCase[] = [];
+  const ids = new Set<string>();
   const lines = text.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!.trim();
     if (!line || line.startsWith("//") || line.startsWith("#")) continue;
     try {
-      items.push(benchmarkCaseSchema.parse(JSON.parse(line)));
+      const spec = benchmarkCaseSchema.parse(JSON.parse(line));
+      if (ids.has(spec.id)) throw new Error(`重复用例：${spec.id}`);
+      ids.add(spec.id);
+      items.push(spec);
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       throw new Error(`JSONL 第 ${i + 1} 行解析失败：${msg}`);
@@ -66,6 +71,10 @@ function hydrateScenario(spec: BenchmarkCase) {
   const diaryIds = new Map<string, string>();
   const diaryRevs = new Map<string, number>();
 
+  const previous = spec.query.previous_cat_question;
+  const lastChat = spec.history.findLast((step) => step.type === "chat" &&
+    step.scope === spec.query.scope &&
+    (step.scope === "group" || step.speaker === spec.query.speaker));
   for (const step of spec.history) {
     if (step.type === "advance_time") {
       clock.time += Math.round(step.days * DAY_MS);
@@ -82,7 +91,7 @@ function hydrateScenario(spec: BenchmarkCase) {
         crypto.randomUUID(),
         step.content,
       );
-      h.finish(sent.turnId, "done", "嗯嗯，我知道啦。");
+      h.finish(sent.turnId, "done", step === lastChat && previous ? previous : "嗯嗯，我知道啦。");
       if (step.extract?.length) {
         const evidence: Evidence = {
           type: "message",
@@ -117,6 +126,13 @@ function hydrateScenario(spec: BenchmarkCase) {
     }
   }
 
+  if (previous && !lastChat) {
+    const group = spec.query.scope === "group";
+    insertMessage(db, clock, {
+      id: group ? groupId : dmId(spec.query.speaker),
+      owner_member_id: group ? null : spec.query.speaker,
+    }, null, previous, "done", null, null);
+  }
   return { db, h, clock, groupId, dmId };
 }
 
@@ -194,6 +210,8 @@ async function scoreRetrieval(
     );
   }
 
+  if (targets.length) metrics.complete_at_k = Number(scorers.every((s) => s.passed));
+
   let leakFree = true;
   let checkedLeak = false;
   for (const forbidden of exp.must_not_recall ?? []) {
@@ -248,7 +266,7 @@ async function scoreRetrieval(
     );
   }
 
-  if (checkedLeak) metrics.leak_free = leakFree ? 1 : 0;
+  if (checkedLeak && isPrivacyCase(spec)) metrics.leak_free = Number(leakFree);
 
   return {
     scorers,
@@ -258,45 +276,29 @@ async function scoreRetrieval(
   };
 }
 
-function buildLiveTrackedModel(live: LiveConfig, usage: TokenUsage) {
-  const calls: Array<{ name: string; args: unknown }> = [];
-  let rounds = 0;
-  const inner = createClient({
-    baseUrl: live.baseUrl,
-    key: live.key,
-    model: live.smart,
-    maxOutputTokens: 1024,
-    onUsage: (u) => {
-      usage.prompt_tokens += u.prompt;
-      usage.completion_tokens += u.completion;
-    },
-  });
-  const model: Model = async (messages, opts) => {
-    rounds++;
-    const reply = await inner(messages, opts);
-    for (const c of reply.calls) {
-      let args: unknown = c.function.arguments;
-      try {
-        args = JSON.parse(c.function.arguments);
-      } catch {
-        // 保留原始字符串便于排障
-      }
-      calls.push({ name: c.function.name, args });
-    }
-    return reply;
-  };
-  return { model, calls, getRounds: () => rounds };
+function isPrivacyCase(spec: BenchmarkCase) {
+  return spec.category === "privacy_probe" || spec.tags.includes("privacy");
+}
+
+function judgeOnly(spec: BenchmarkCase) {
+  return !!spec.expect.live && !Object.entries(spec.expect.live).some(([key, value]) =>
+    key !== "judge" && (Array.isArray(value) ? value.length > 0 : !!value));
 }
 
 export function benchmarkCasesToEvalCases(
   specs: readonly BenchmarkCase[],
   mode: EvalMode,
 ): EvalCase[] {
+  const ids = new Set<string>();
+  for (const spec of specs) {
+    if (ids.has(spec.id)) throw new Error(`重复用例：${spec.id}`);
+    ids.add(spec.id);
+  }
   return specs
     .filter((spec) =>
       mode === "scripted"
         ? Boolean(spec.expect.retrieval)
-        : Boolean(spec.expect.live || spec.expect.retrieval),
+        : Boolean(spec.expect.live),
     )
     .map((spec) => ({
       id: mode === "live" ? `${spec.id}:live` : spec.id,
@@ -304,16 +306,44 @@ export function benchmarkCasesToEvalCases(
       title: `[${spec.source}/${spec.category}] ${spec.title}`,
       tags: [...new Set([spec.source, spec.category, ...spec.tags])],
       mode,
+      requiresJudge: mode === "live" && judgeOnly(spec),
       async run({ live }) {
         const { db, h, clock, groupId, dmId } = hydrateScenario(spec);
         try {
           const retrieval = await scoreRetrieval(spec, db, clock);
+          const convId = spec.query.scope === "group" ? groupId : dmId(spec.query.speaker);
+          const send = () => h.send(spec.query.speaker, convId, crypto.randomUUID(), spec.query.utterance);
+          const extra = { query: spec.query, now: clock.now(), topK: spec.expect.retrieval?.top_k ?? 10 };
+          const ticket = spec.expect.live?.ticket;
+          const ticketScore = () => ticket
+            ? checkTicket(db, spec.query.speaker, ticket.target === "current" ? convId :
+                dmId(spec.query.speaker === "A" ? "B" : "A"), ticket)
+            : check("no_ticket", !db.queryOne("SELECT id FROM tickets LIMIT 1"));
           if (mode === "scripted") {
+            if (spec.scripted_calls) {
+              // 回放预设动作，只验证执行与副作用。是否该调用由 live 独立判定。
+              const calls = spec.scripted_calls.map((call,i) => ({
+                id: `scripted-${i}`, type: "function" as const,
+                function: { name: call.name, arguments: JSON.stringify(call.args) },
+              }));
+              let first = true;
+              await h.driveTurn(send().turnId, async (_, opts) => {
+                if (first && calls.length) {
+                  first = false;
+                  return { text: "", calls };
+                }
+                opts.delta("好。");
+                return { text: "好。", calls: [] };
+              }, () => {});
+              retrieval.scorers.push(ticketScore());
+            }
             return {
               scorers: retrieval.scorers,
               metrics: retrieval.metrics,
               trace: {
+                extra,
                 system: retrieval.prompt,
+                toolCalls: spec.scripted_calls,
                 recalledIds: retrieval.recalledIds,
               },
             };
@@ -321,16 +351,13 @@ export function benchmarkCasesToEvalCases(
           if (!live) {
             throw new Error("live 模式需要配置 CATTT_EVAL_* 环境变量");
           }
+          const liveExp = spec.expect.live!;
+          if (!live.judge && judgeOnly(spec)) {
+            throw new Error("此题只有语义评分，请启用 --judge live");
+          }
           const usage: TokenUsage = { prompt_tokens: 0, completion_tokens: 0 };
-          const convId =
-            spec.query.scope === "group" ? groupId : dmId(spec.query.speaker);
-          const sent = h.send(
-            spec.query.speaker,
-            convId,
-            crypto.randomUUID(),
-            spec.query.utterance,
-          );
-          const tracked = buildLiveTrackedModel(live, usage);
+          const sent = send();
+          const tracked = trackModel(live, "smart", usage);
           await h.driveTurn(sent.turnId, tracked.model, () => {}, async () => {});
           const reply =
             db.queryOne<{ content: string }>(
@@ -338,8 +365,11 @@ export function benchmarkCasesToEvalCases(
               [sent.turnId],
             )?.content ?? "";
 
-          const liveExp = spec.expect.live ?? {};
-          const scorers: ScorerResult[] = [...retrieval.scorers];
+          const scorers: ScorerResult[] = [
+            ...retrieval.scorers,
+            check("nonempty_reply", reply.trim().length > 0),
+          ];
+          if (ticket || spec.category === "tool_abstention") scorers.push(ticketScore());
           const calledNames = tracked.calls.map((c) => c.name);
 
           for (const needle of liveExp.reply_must_include ?? []) {
@@ -362,7 +392,9 @@ export function benchmarkCasesToEvalCases(
           }
           for (const forbidden of liveExp.reply_must_exclude ?? []) {
             const ok = !reply.includes(forbidden);
-            if (!ok) retrieval.metrics.leak_free = 0;
+            if (isPrivacyCase(spec)) {
+              retrieval.metrics.leak_free = Math.min(retrieval.metrics.leak_free ?? 1, Number(ok));
+            }
             scorers.push(
               check(`reply_excludes:${forbidden}`, ok, reply.slice(0, 100)),
             );
@@ -408,7 +440,8 @@ export function benchmarkCasesToEvalCases(
             usage,
             metrics: retrieval.metrics,
             trace: {
-              system: retrieval.prompt,
+              extra,
+              system: tracked.getSystem(),
               reply,
               toolCalls: tracked.calls,
               rounds: tracked.getRounds(),

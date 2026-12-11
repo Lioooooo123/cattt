@@ -76,6 +76,10 @@ export function compareResults(
     .map((row) => row.case_id);
 
   const gate_results = gates.map((gate) => {
+    if (gate === "regressed=0" || gate === "missing=0") {
+      const comparable = baseline.length > 0 && baseline.some((r) => after.has(r.case_id));
+      return { gate, passed: comparable && (gate === "regressed=0" ? regressed : missing_cases).length === 0 };
+    }
     const parsed = /^(pass_rate|suite:[a-zA-Z0-9_-]+)=(\d+(?:\.\d+)?)$/.exec(
       gate,
     );

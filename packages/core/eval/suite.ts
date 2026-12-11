@@ -6,6 +6,8 @@ import {
 } from "./datasets/loader";
 import { scenario } from "./fixture";
 import { agentLoopSuite } from "./suites/agent-loop";
+import { lifeReminderSuite } from "./suites/life-reminders";
+import { lifeExtractionSuite } from "./suites/life-extraction";
 import { liveSuite } from "./suites/live";
 import { memorySuite } from "./suites/memory";
 import { publicationSuite } from "./suites/publication";
@@ -19,6 +21,7 @@ const BUILTIN_DATASET_FILES = [
   "updates-and-abstention.jsonl",
   "privacy-contextual.jsonl",
   "agent-tools-bench.jsonl",
+  "household-contrast.jsonl",
 ];
 
 export const builtinBenchmarks = BUILTIN_DATASET_FILES.flatMap((file) =>
@@ -41,12 +44,15 @@ export const scriptedEvalCases: EvalCase[] = [
   ...publicationSuite,
   ...webSafetySuite,
   ...memoryBenchScriptedSuite,
+  ...lifeExtractionSuite("scripted"),
+  ...lifeReminderSuite,
 ];
 
 export const allEvalCases: EvalCase[] = [
   ...scriptedEvalCases,
   ...liveSuite,
   ...memoryBenchLiveSuite,
+  ...lifeExtractionSuite("live"),
 ];
 
 function wrapCase(pool: readonly EvalCase[], id: string): () => Promise<void> {

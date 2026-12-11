@@ -6,11 +6,13 @@ export type EvalSuiteName =
   | "agent-loop"
   | "publication"
   | "web-safety"
+  | "life"
   | "memory-bench"
   | "live";
 
 export interface CaseMetrics {
   hit_at_k?: number;
+  complete_at_k?: number;
   mrr?: number;
   leak_free?: number;
 }
@@ -58,6 +60,7 @@ export interface EvalCase {
   title: string;
   tags: string[];
   mode: EvalMode;
+  requiresJudge?: boolean;
   run: (ctx: { live?: LiveConfig }) => Promise<CaseOutput> | CaseOutput;
 }
 
@@ -77,6 +80,7 @@ export const evalResultSchema = z.object({
     .optional(),
   metrics: z
     .object({
+      complete_at_k: z.number().min(0).max(1).optional(),
       hit_at_k: z.number().min(0).max(1).optional(),
       mrr: z.number().min(0).max(1).optional(),
       leak_free: z.number().min(0).max(1).optional(),
@@ -108,6 +112,7 @@ export interface BucketSummary {
 export interface RetrievalMetricsSummary {
   recall_cases: number;
   hit_at_k: number | null;
+  complete_at_k: number | null;
   mrr: number | null;
   privacy_cases: number;
   leak_free_rate: number | null;
@@ -115,6 +120,7 @@ export interface RetrievalMetricsSummary {
 
 export interface EvalSummary {
   generated_at: string;
+  models?: Pick<LiveConfig, "smart" | "fast" | "judge">;
   mode: EvalMode;
   overall: BucketSummary;
   by_suite: Record<string, BucketSummary>;

@@ -8,12 +8,13 @@ import { allEvalCases } from "./suite";
 import type { EvalMode, LiveConfig } from "./types";
 
 const USAGE = `用法：
-  bun run eval [--mode scripted|live] [--suite all|memory|agent-loop|publication|web-safety|memory-bench|live]
+  bun run eval [--mode scripted|live] [--suite all|memory|agent-loop|publication|web-safety|life|memory-bench|live]
                [--dataset <path.jsonl>] [--case <id>] [--tag <tag>]
                [--judge none|live] [--out <dir>] [--json]
   bun run eval --list
   bun run eval compare --baseline <dir|results.jsonl> --candidate <dir|results.jsonl>
-                       [--fail-if-drop pass_rate=0.05] [--fail-if-drop suite:memory=0]`;
+                       [--fail-if-drop pass_rate=0.05] [--fail-if-drop suite:memory=0]
+                       [--fail-if-drop regressed=0] [--fail-if-drop missing=0]`;
 
 function readFlag(args: string[], i: number, name: string): string {
   const value = args[i + 1];
@@ -123,13 +124,15 @@ async function main() {
   }
 
   const pool = datasetPaths.length
-    ? datasetPaths.flatMap((file) =>
-        benchmarkCasesToEvalCases(loadBenchmarkFile(file), mode),
-      )
+    ? benchmarkCasesToEvalCases(datasetPaths.flatMap(loadBenchmarkFile), mode)
     : allEvalCases;
 
+  const selected = selectCases(pool, { mode, suites, caseIds, tags });
   if (listOnly) {
-    for (const c of pool) {
+    const listed = !args.includes("--mode") && !datasetPaths.length
+      ? [...selected, ...selectCases(pool, { mode: "live", suites, caseIds, tags })]
+      : selected;
+    for (const c of listed) {
       console.log(
         `${c.mode.padEnd(8)} ${c.suite.padEnd(13)} ${c.id.padEnd(48)} [${c.tags.join(",")}] ${c.title}`,
       );
@@ -141,11 +144,14 @@ async function main() {
     throw new Error("--judge live 仅能在 --mode live 下启用");
   }
 
-  const selected = selectCases(pool, { mode, suites, caseIds, tags });
   if (!selected.length) {
     throw new Error("未匹配到任何评测用例，请检查 --mode / --suite / --case / --tag");
   }
 
+  const needsJudge = selected.filter((c) => c.requiresJudge);
+  if (!judge && needsJudge.length) {
+    throw new Error(`以下用例需要 --judge live：${needsJudge.map(c => c.id).join("、")}`);
+  }
   const live = mode === "live" ? loadLiveConfig(judge) : undefined;
   const { results, summary } = await runEval(selected, {
     mode,
@@ -182,8 +188,10 @@ async function main() {
     const suiteLine = Object.entries(summary.by_suite)
       .map(([name, b]) => `${name}=${b.passed}/${b.total}`)
       .join(" ");
-    const metricLine = summary.retrieval_metrics
-      ? ` | hit@k=${summary.retrieval_metrics.hit_at_k === null ? "—" : (summary.retrieval_metrics.hit_at_k * 100).toFixed(1) + "%"} mrr=${summary.retrieval_metrics.mrr === null ? "—" : summary.retrieval_metrics.mrr.toFixed(3)} leak_free=${summary.retrieval_metrics.leak_free_rate === null ? "—" : (summary.retrieval_metrics.leak_free_rate * 100).toFixed(1) + "%"}`
+    const m = summary.retrieval_metrics;
+    const pct = (n: number | null) => n === null ? "—" : (n * 100).toFixed(1) + "%";
+    const metricLine = m
+      ? ` | hit@k=${pct(m.hit_at_k)} complete@k=${pct(m.complete_at_k)} mrr=${m.mrr?.toFixed(3) ?? "—"} leak_free=${pct(m.leak_free_rate)}`
       : "";
     console.log(
       `${summary.overall.passed}/${summary.overall.total} (${rate}) | ${suiteLine}${metricLine} | avg=${summary.overall.avg_latency_ms}ms p95=${summary.overall.p95_latency_ms}ms` +

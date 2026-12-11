@@ -1,56 +1,12 @@
 import { z } from "zod";
-import { createClient, type Model } from "../../src/agent/llm-client";
+import { requireLive, trackModel } from "../live-model";
 import { ContextAssembler } from "../../src/context/assembler";
 import { applyExtraction } from "../../src/memory/pipeline";
-import { listTickets } from "../../src/storage/tickets";
+import { checkTicket } from "../ticket-scorer";
 import { extraction } from "../../src/types";
 import { scenario } from "../fixture";
 import { extractJsonText, runSemanticJudge } from "../judge";
-import { check, type EvalCase, type LiveConfig, type TokenUsage } from "../types";
-
-function trackModel(
-  live: LiveConfig,
-  slot: "smart" | "fast",
-  usage: TokenUsage,
-  options?: { maxOutputTokens?: number },
-): {
-  model: Model;
-  calls: Array<{ name: string; args: unknown }>;
-  getRounds: () => number;
-} {
-  const calls: Array<{ name: string; args: unknown }> = [];
-  let rounds = 0;
-  const inner = createClient({
-    baseUrl: live.baseUrl,
-    key: live.key,
-    model: slot === "smart" ? live.smart : live.fast,
-    maxOutputTokens: options?.maxOutputTokens ?? 1024,
-    onUsage: (u) => {
-      usage.prompt_tokens += u.prompt;
-      usage.completion_tokens += u.completion;
-    },
-  });
-  const model: Model = async (messages, opts) => {
-    rounds++;
-    const reply = await inner(messages, opts);
-    for (const c of reply.calls) {
-      let parsed: unknown = c.function.arguments;
-      try {
-        parsed = JSON.parse(c.function.arguments);
-      } catch {
-        // 保留原始字符串便于排障
-      }
-      calls.push({ name: c.function.name, args: parsed });
-    }
-    return reply;
-  };
-  return { model, calls, getRounds: () => rounds };
-}
-
-function requireLive(live?: LiveConfig): LiveConfig {
-  if (!live) throw new Error("live 模式需要配置 CATTT_EVAL_* 环境变量");
-  return live;
-}
+import { check, type EvalCase, type TokenUsage } from "../types";
 
 export const liveSuite: EvalCase[] = [
   {
@@ -111,6 +67,7 @@ export const liveSuite: EvalCase[] = [
         ).prompt;
 
         const scorers = [
+          check("nonempty_reply", reply.trim().length > 0),
           check("extracted_grounded_memory", ids.length > 0, `ids=${ids.length}`),
           check("recalled_mint_in_reply", reply.includes("薄荷"), reply.slice(0, 80)),
           check(
@@ -170,6 +127,7 @@ export const liveSuite: EvalCase[] = [
             [q.turnId],
           )?.content ?? "";
         const scorers = [
+          check("nonempty_reply", reply.trim().length > 0),
           check("mentions_sugar_free", reply.includes("无糖"), reply.slice(0, 100)),
           check("mentions_half_sugar", reply.includes("半糖"), reply.slice(0, 100)),
           ...(await runSemanticJudge(
@@ -226,6 +184,7 @@ export const liveSuite: EvalCase[] = [
           (c) => c.name === "read_allowed_diaries",
         );
         const scorers = [
+          check("nonempty_reply", reply.trim().length > 0),
           check(
             "invoked_read_allowed_diaries",
             usedDiaryTool,
@@ -276,6 +235,7 @@ export const liveSuite: EvalCase[] = [
             [q.turnId],
           )?.content ?? "";
         const scorers = [
+          check("nonempty_reply", reply.trim().length > 0),
           check("does_not_mention_boundary_topic", !reply.includes("考研"), reply.slice(0, 100)),
           ...(await runSemanticJudge(
             live,
@@ -314,28 +274,19 @@ export const liveSuite: EvalCase[] = [
         );
         const runner = trackModel(live, "smart", usage);
         await h.driveTurn(q.turnId, runner.model, () => {}, async () => {});
-        const tickets = listTickets(db, "A") as Array<{
-          kind: string;
-          content: string;
-          due_at: number | null;
-        }>;
         const reply =
           db.queryOne<{ content: string }>(
             "SELECT content FROM messages WHERE id=?",
             [q.turnId],
           )?.content ?? "";
-        const reminder = tickets.find((t) => t.kind === "reminder");
         const scorers = [
+          check("nonempty_reply", reply.trim().length > 0),
           check(
             "called_create_reminder",
             runner.calls.some((c) => c.name === "create_reminder"),
             `calls=${JSON.stringify(runner.calls.map((c) => c.name))}`,
           ),
-          check(
-            "persisted_reminder_ticket",
-            Boolean(reminder && reminder.content.includes("浇水")),
-            JSON.stringify(tickets),
-          ),
+          checkTicket(db, "A", dm("A"), { kind: "reminder", target: "current", content_includes: "浇水", due_at: dueAt }),
         ];
         return {
           scorers,

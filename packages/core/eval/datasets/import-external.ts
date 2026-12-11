@@ -93,7 +93,7 @@ export function convertLongMemEval(
       },
       expect: {
         retrieval: isAbstention
-          ? { prompt_must_exclude: answer ? [answer] : [] }
+          ? undefined
           : {
               must_recall_any: [answer],
               tool_must_find: [
@@ -152,6 +152,7 @@ export function convertPerLtqa(
       };
     });
     const answer = item.answer.trim();
+    if (!answer) throw new Error(`PerLTQA ${id} 缺少参考答案`);
     return {
       id: `imported.perltqa.${id}`,
       source: "perltqa",
@@ -165,8 +166,8 @@ export function convertPerLtqa(
         utterance: item.question,
       },
       expect: {
-        retrieval: answer ? { must_recall_any: [answer] } : {},
-        live: answer ? { reply_must_include: [answer] } : undefined,
+        retrieval: { must_recall_any: [answer] },
+        live: { reply_must_include: [answer] },
       },
     };
   });

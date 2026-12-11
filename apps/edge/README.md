@@ -73,7 +73,7 @@ CATTT_STAGE=staging CATTT_D1_ID=<staging-uuid> pnpm exec cf deploy --profile cat
 
 ## 模型评测
 
-在 `packages/core` 运行 `bun run eval --mode scripted` 可做离线验收。真实模型评测需要通过环境注入 `CATTT_EVAL_BASE_URL`、`CATTT_EVAL_API_KEY`、`CATTT_EVAL_SMART_MODEL` 和 `CATTT_EVAL_FAST_MODEL`，再运行 `bun run eval --mode live`。该命令会产生模型用量，仅输出抽取、召回与隔离的布尔结果。
+在 `packages/core` 运行 `bun run eval --mode scripted` 可做离线验收。真实模型评测需要通过环境注入 `CATTT_EVAL_BASE_URL`、`CATTT_EVAL_API_KEY`、`CATTT_EVAL_SMART_MODEL` 和 `CATTT_EVAL_FAST_MODEL`，完整真实集运行 `bun run eval --mode live --judge live`，会产生模型用量。只检查生活资料抽取可运行 `bun run eval --mode live --suite life`。分组、评分和报告见[核心评测集](../../packages/core/eval/README.md)。
 
 
 ## Gmail / Notion 生活信息接入

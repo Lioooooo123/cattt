@@ -54,6 +54,7 @@ export function summarizeResults(
   let prompt_tokens = 0;
   let completion_tokens = 0;
   const hits: number[] = [];
+  const complete: number[] = [];
   const mrrs: number[] = [];
   const leakFrees: number[] = [];
   for (const r of results) {
@@ -61,6 +62,7 @@ export function summarizeResults(
       prompt_tokens += r.usage.prompt_tokens;
       completion_tokens += r.usage.completion_tokens;
     }
+    if (r.metrics?.complete_at_k !== undefined) complete.push(r.metrics.complete_at_k);
     if (r.metrics?.hit_at_k !== undefined) hits.push(r.metrics.hit_at_k);
     if (r.metrics?.mrr !== undefined) mrrs.push(r.metrics.mrr);
     if (r.metrics?.leak_free !== undefined) leakFrees.push(r.metrics.leak_free);
@@ -72,6 +74,7 @@ export function summarizeResults(
       ? {
           recall_cases: hits.length,
           hit_at_k: avgOf(hits),
+          complete_at_k: avgOf(complete),
           mrr: avgOf(mrrs),
           privacy_cases: leakFrees.length,
           leak_free_rate: avgOf(leakFrees),
@@ -164,7 +167,12 @@ export async function runEval(
     results.push(result);
     options.onCaseDone?.(result);
   }
-  return { results, summary: summarizeResults(results, options.mode) };
+  const summary = summarizeResults(results, options.mode);
+  if (options.mode === "live" && options.live) {
+    const { smart, fast, judge } = options.live;
+    summary.models = { smart, fast, judge };
+  }
+  return { results, summary };
 }
 
 export function renderMarkdownReport(
@@ -181,10 +189,14 @@ export function renderMarkdownReport(
     `- 总通过率：${summary.overall.passed}/${summary.overall.total}（${pct(summary.overall.pass_rate)}）`,
     `- 延迟：平均 ${summary.overall.avg_latency_ms}ms / P95 ${summary.overall.p95_latency_ms}ms`,
   ];
+  if (summary.models) {
+    const { smart, fast, judge } = summary.models;
+    lines.push(`- 对话模型 ${smart}，抽取模型 ${fast}，语义裁判${judge ? "已启用" : "未启用"}`);
+  }
   if (summary.retrieval_metrics) {
     const m = summary.retrieval_metrics;
     lines.push(
-      `- 检索与隐私指标：Hit@K=${pct(m.hit_at_k)} / MRR=${m.mrr === null ? "—" : m.mrr.toFixed(3)}（${m.recall_cases} 条召回题），零泄露率=${pct(m.leak_free_rate)}（${m.privacy_cases} 条隔离题）`,
+      `- 检索与隐私指标：Hit@K=${pct(m.hit_at_k)} / 完整命中@K=${pct(m.complete_at_k)} / MRR=${m.mrr === null ? "—" : m.mrr.toFixed(3)}（${m.recall_cases} 条召回题），零泄露率=${pct(m.leak_free_rate)}（${m.privacy_cases} 条隔离题）`,
     );
   }
   if (summary.total_tokens.total_tokens > 0) {
